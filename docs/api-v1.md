@@ -1,0 +1,491 @@
+# API v1 contract
+
+**Status: agreed contract, not yet implemented.** This document is the specification for
+Phase 1 onward. Nothing described here exists in code until the corresponding phase lands;
+where a section says "planned", it is not yet true of the running service.
+
+Contract version: **v1** · Document written against application version `0.3.1`.
+
+Related: `docs/cli.md` (CLI contract), `docs/ci-cd.md` (pipelines), README (operations).
+
+---
+
+## 1. Scope and product context
+
+The API exists to serve the Cert Probe web frontend. It is **not** a public developer
+platform, and nothing here is designed for third-party API consumers.
+
+Two supported usage paths:
+
+| Path | Consumer | Transport |
+|---|---|---|
+| CLI (`probe`) | Users inspecting certificates locally | Direct call to the shared engine, no HTTP |
+| Web application | The Cert Probe frontend | HTTPS to this API through a reverse proxy |
+
+Both call the same inspection engine (`app/checker.py`), so the two can never disagree
+about a certificate.
+
+### Deployment assumptions
+
+These assumptions justify the deliberately simple choices in §10 and §11. They are
+requirements of the current design, not temporary simplifications:
+
+- One VPS, **one** FastAPI process, **one** frontend.
+- A reverse proxy terminates TLS and forwards to the application.
+- No load balancer, no multi-instance deployment, no database, no Redis, no distributed
+  state of any kind.
+- Rate-limit counters and concurrency limits live in process memory.
+
+Consequences, stated plainly: counters reset on restart, limits are per-process rather than
+cluster-wide, and horizontal scaling would require revisiting §10 and §11.
+
+### Explicitly out of scope
+
+Authentication, API keys, developer accounts, OAuth, usage dashboards, subscription
+management, request queuing infrastructure, and any distributed component. These are
+deliberate product decisions, not deferred work.
+
+---
+
+## 2. Decisions
+
+| # | Decision | Value |
+|---|---|---|
+| D1 | Canonical inspection endpoint | `POST /v1/check` |
+| D2 | Legacy endpoint | `POST /check`, deprecated alias, same behaviour |
+| D3 | Success shape | `CheckResponse` for all `2xx` |
+| D4 | Error shape | `ErrorEnvelope` for **all** non-`2xx` responses |
+| D5 | Certificate findings | **HTTP 200** with `verified: false` — never an error status |
+| D6 | CORS | Explicit configuration-driven origin allowlist, never `*` |
+| D7 | Authentication | Out of scope; no hooks, keys or OAuth introduced |
+| D8 | Rate-limit identity | Client IP |
+| D9 | Interactive docs | Disabled by default in production; OpenAPI schema always available |
+| D10 | API version expression | Path prefix (`/v1`), not a header or query parameter |
+
+D5 is the most important rule on this page: an expired certificate is a **successful
+answer**, not a failure of the request.
+
+---
+
+## 3. Endpoints
+
+| Method | Path | Purpose | Versioned |
+|---|---|---|---|
+| `POST` | `/v1/check` | Inspect a hostname's certificate (**canonical**) | yes |
+| `POST` | `/check` | Deprecated alias for `/v1/check` | no — see §8 |
+| `GET` | `/health` | Liveness: process is up. No DNS, no TLS | no |
+| `GET` | `/ready` | Readiness: started and not draining (planned, Phase 2) | no |
+| `GET` | `/openapi.json` | Machine-readable contract | no |
+
+`/health` and `/ready` are deliberately unversioned: they are infrastructure probes, and
+their contract is a status code rather than a document body.
+
+Only `POST` is accepted on the inspection endpoints; other methods return `405` in the
+standard error envelope.
+
+---
+
+## 4. Request contract
+
+```http
+POST /v1/check
+Content-Type: application/json
+
+{"hostname": "example.com"}
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `hostname` | string | yes | DNS name. See rules below. |
+
+`extra="forbid"`: any additional field is a `422`. The model is frozen
+(`app/schemas.py`).
+
+### Hostname rules
+
+Validation is `validate_hostname` (`app/schemas.py`), shared with the CLI:
+
+- Lowercased before use; exactly one trailing dot is stripped. `Example.COM.` is
+  inspected as `example.com`, and the **normalised** value appears in `hostname` in the
+  response.
+- Maximum 253 characters after normalisation; maximum 63 characters per label.
+- Labels are `[a-z0-9-]`, must not begin or end with a hyphen, and must not be empty.
+- ASCII only; internationalised names must be supplied in punycode (`xn--`) form.
+- Rejected: URL schemes, `/`, `@`, whitespace, brackets, `:`, and IP literals.
+
+IP literals are rejected because they have no SNI and would need a certificate-matching
+path the engine does not implement. `host:port` is rejected because the inspection port is
+fixed at **443** for the API (§13).
+
+---
+
+## 5. Success responses (`2xx`)
+
+Every `2xx` body is a `CheckResponse`. There are exactly three kinds of successful answer.
+
+### 5.1 Verified
+
+```json
+{
+  "hostname": "example.com",
+  "verified": true,
+  "hostname_verified": true,
+  "subject": "CN=example.com",
+  "issuer": "C=US, O=DigiCert Inc, CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1",
+  "not_before": "2025-11-01T00:00:00Z",
+  "not_after": "2026-11-01T23:59:59Z",
+  "days_remaining": 358,
+  "error": null
+}
+```
+
+### 5.2 Certificate finding — still `200`
+
+The chain or hostname failed verification. This is the answer to the question that was
+asked, so the status is `200` and `verified` is `false`:
+
+```json
+{
+  "hostname": "expired.example.com",
+  "verified": false,
+  "hostname_verified": null,
+  "subject": "CN=expired.example.com",
+  "issuer": "CN=Test CA",
+  "not_before": "2020-01-01T00:00:00Z",
+  "not_after": "2021-01-01T00:00:00Z",
+  "days_remaining": -1800,
+  "error": {"kind": "expired", "message": "certificate has expired"}
+}
+```
+
+`error.kind` is one of `expired`, `hostname_mismatch`, `certificate_invalid`. The frontend
+must treat these as results to display, not as failures to retry.
+
+### 5.3 Field reference
+
+| Field | Type | Meaning |
+|---|---|---|
+| `hostname` | string | The normalised hostname that was inspected |
+| `verified` | boolean \| **null** | Chain + hostname verified. `null` = not determined |
+| `hostname_verified` | boolean \| **null** | `false` only for `hostname_mismatch`; `null` otherwise when undetermined |
+| `subject` | string \| null | RFC 4514 subject |
+| `issuer` | string \| null | RFC 4514 issuer |
+| `not_before` | string \| null | ISO 8601, UTC, `Z`-suffixed |
+| `not_after` | string \| null | ISO 8601, UTC, `Z`-suffixed |
+| `days_remaining` | integer \| null | **Whole days**, floored; negative once expired |
+| `error` | object \| null | `{kind, message}` when a finding was classified |
+
+### 5.4 Tri-state rules
+
+`verified` and `hostname_verified` are **tri-state** and the distinction is load-bearing:
+
+- `true` — determined and passed.
+- `false` — determined and failed.
+- `null` — **never determined**. No certificate was seen, or the connection failed before
+  verification.
+
+`null` is not `false`. A frontend that renders `null` as "invalid certificate" is wrong:
+a DNS failure means *we do not know*, not *the certificate is bad*.
+
+`days_remaining` counts whole days, floored. A certificate that expired twelve hours ago
+reports `-1`. `0` means fewer than 24 hours remain and the certificate is still valid.
+
+Metadata on a failed verification (`subject`, `issuer`, validity window) comes from a
+second, deliberately **unverified** connection and is informational only — it can be
+influenced by a man-in-the-middle and never affects `verified`.
+
+---
+
+## 6. Error contract — `ErrorEnvelope` (all non-`2xx`)
+
+**Planned change in Phase 1.** Today the service returns two different shapes on the same
+endpoint (§6.4). Phase 1 collapses all failures into one.
+
+### 6.1 Shape
+
+```json
+{
+  "error": {
+    "kind": "blocked_destination",
+    "message": "hostname 'localhost' resolves to a loopback address (127.0.0.1)",
+    "details": null
+  }
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `error.kind` | string enum | Machine-readable classification (§6.2) |
+| `error.message` | string | Human-readable. Not stable for parsing |
+| `error.details` | array \| null | Per-field validation detail; `null` for every non-validation kind |
+
+`details` entries: `{loc: [str|int], type: str, msg: str}`.
+
+The envelope does **not** echo the hostname. The client supplied it, and on every failure
+path the certificate fields would be `null` anyway, so nothing is lost by omitting them.
+
+### 6.2 `error.kind` taxonomy
+
+One enum covering both families, so the frontend branches in exactly one place:
+
+**Inspection failures** — the engine could not produce an answer:
+
+| Kind | Status | Meaning |
+|---|---|---|
+| `blocked_destination` | 403 | Destination fails the SSRF policy |
+| `dns_failure` | 502 | Resolution failed |
+| `dns_timeout` | 504 | Resolution exceeded its budget |
+| `dns_capacity_exceeded` | 503 | DNS subsystem saturated |
+| `connection_failure` | 502 | TCP connect failed |
+| `connection_timeout` | 504 | TCP connect budget exhausted |
+| `tls_timeout` | 504 | TLS handshake budget exhausted |
+| `unknown_error` | 500 | Inspection could not complete (e.g. unparseable DER) |
+
+**Protocol and platform failures** — the request never reached an inspection:
+
+| Kind | Status | Meaning |
+|---|---|---|
+| `validation_error` | 422 | Request body or hostname invalid |
+| `not_found` | 404 | No such route |
+| `method_not_allowed` | 405 | Wrong HTTP method |
+| `http_error` | 4xx | Any other HTTP-level error |
+| `internal_error` | 500 | Unhandled exception; message is always generic |
+| `payload_too_large` | 413 | Body exceeded the limit (planned, Phase 2) |
+| `rate_limited` | 429 | Per-IP rate limit exceeded (planned, Phase 3) |
+| `capacity_exceeded` | 503 | Inspection concurrency limit reached (planned, Phase 3) |
+
+`expired`, `hostname_mismatch` and `certificate_invalid` **never** appear in an envelope:
+they are findings and always arrive as `200`. This keeps the existing
+`ErrorKind` taxonomy (`app/checker.py`) intact and keeps engine and API-layer kinds
+distinct — the three new API-layer kinds are added in `app/errors.py`, not in the engine,
+so `app/checker.py` is not touched.
+
+### 6.3 Examples
+
+```json
+// 403
+{"error": {"kind": "blocked_destination", "message": "hostname 'localhost' resolves to a loopback address (127.0.0.1)", "details": null}}
+
+// 422
+{"error": {"kind": "validation_error", "message": "request body is invalid",
+           "details": [{"loc": ["body", "hostname"], "type": "value_error",
+                        "msg": "hostname must be a DNS name, not an IP literal; IP addresses have no SNI and require a separate certificate-matching path"}]}}
+
+// 429 (Phase 3)
+{"error": {"kind": "rate_limited", "message": "rate limit exceeded", "details": null}}
+```
+
+### 6.4 Current behaviour, and why this changes
+
+Measured against the running application today:
+
+| Case | Status | Body today | Body after Phase 1 |
+|---|---|---|---|
+| Certificate finding | 200 | `CheckResponse` | unchanged |
+| `blocked_destination` | 403 | `CheckResponse` | `ErrorEnvelope` |
+| DNS / connect / TLS failure | 502 / 503 / 504 | `CheckResponse` | `ErrorEnvelope` |
+| `unknown_error` | 500 | `CheckResponse` | `ErrorEnvelope` |
+| Validation, 404, 405, unhandled | 422 / 404 / 405 / 500 | `ErrorEnvelope` | unchanged |
+
+Both current shapes have a top-level `error` key but with different schemas, so a client
+cannot type a single response model. After Phase 1 the rule is simply: **`response.ok`
+decides which of two models to parse.**
+
+---
+
+## 7. Status codes
+
+| Status | Kind | Body | Retryable | Notes |
+|---|---|---|---|---|
+| `200` | — | `CheckResponse` | — | Verified, or a certificate finding |
+| `403` | `blocked_destination` | envelope | no | SSRF policy; permanent for this hostname |
+| `404` | `not_found` | envelope | no | |
+| `405` | `method_not_allowed` | envelope | no | |
+| `413` | `payload_too_large` | envelope | no | Phase 2 |
+| `422` | `validation_error` | envelope | no | `details` populated |
+| `429` | `rate_limited` | envelope | yes | `Retry-After` present (Phase 3) |
+| `500` | `unknown_error` / `internal_error` | envelope | maybe | Message never leaks internals |
+| `502` | `dns_failure` / `connection_failure` | envelope | yes | Upstream problem |
+| `503` | `dns_capacity_exceeded` / `capacity_exceeded` | envelope | yes | `Retry-After` present |
+| `504` | `dns_timeout` / `connection_timeout` / `tls_timeout` | envelope | yes | |
+
+A finding is never retried; a `502`/`503`/`504` may be.
+
+---
+
+## 8. The deprecated `/check` alias
+
+`POST /check` remains available and behaves **identically** to `POST /v1/check` — same
+request model, same response bodies, same status codes. It exists so nothing breaks while
+the frontend is written against `/v1/check`.
+
+Planned behaviour (Phase 1):
+
+- Responses carry `Deprecation: true` and `Sunset: <HTTP-date>`.
+- The OpenAPI operation is marked `deprecated: true` with a description pointing at
+  `/v1/check`.
+- Both paths share one implementation; the alias is a route registration, not a second
+  handler, so they cannot drift.
+
+Removal: not before the frontend has migrated and not before the `Sunset` date. The date is
+**TBD** and will be set when Phase 1 lands. Removing the alias is a breaking change and
+requires its own decision.
+
+---
+
+## 9. Concurrency, timeouts and capacity semantics
+
+Unchanged by this milestone (§16): each inspection runs under a monotonic overall deadline
+(default 10 s, hard maximum 30 s) with per-phase budgets for DNS, TCP connect and TLS
+handshake. No phase can overrun the total.
+
+Two independent capacity limits exist once Phase 3 lands:
+
+| Limit | Kind | Status | Behaviour |
+|---|---|---|---|
+| DNS subsystem saturation (per process, existing) | `dns_capacity_exceeded` | 503 | Fails fast; already implemented |
+| Concurrent inspections (new semaphore) | `capacity_exceeded` | 503 | Fails fast, never queues |
+
+Both return `Retry-After`. **No request is queued** in either case: the service refuses
+work rather than accumulating latency, so a frontend always gets an answer it can act on.
+
+---
+
+## 10. Rate limiting (Phase 3)
+
+- **Identity:** client IP (D8). Every request from one IP draws on one bucket.
+- **Mechanism:** token bucket held in process memory: a bounded number of tracked IPs with
+  least-recently-used eviction, so memory cannot grow without bound.
+- **Response:** `429` with `error.kind = "rate_limited"` and `Retry-After: <seconds>`.
+- **Exempt:** `/health` and `/ready`, so probes never trip the limiter.
+- **Order:** CORS → body limit → rate limit → concurrency → inspection.
+
+Documented limitations, accepted for this deployment (§1): counters reset on restart;
+limits are per-process; users sharing one NAT address share one bucket.
+
+**Proxy requirement.** Behind a reverse proxy the TCP peer is the proxy, so the real client
+IP is only visible via `X-Forwarded-For`. The application must run with
+`--proxy-headers --forwarded-allow-ips=<proxy address>` — a specific address, **never**
+`*`, because a wildcard lets any client forge its identity and defeat the limiter
+entirely. This is a security-relevant deployment requirement, not a tuning detail.
+
+Proposed defaults, pending approval in Phase 3: 60 requests/minute sustained with a burst
+of 10 per IP; `Retry-After` computed from the refill rate.
+
+---
+
+## 11. CORS (Phase 2)
+
+- Explicit origin allowlist from configuration. **Never** `*` (D6).
+- Proposed variable: `TLS_CHECKER_CORS_ORIGINS`, comma-separated absolute origins.
+- Methods: `GET`, `POST`, `OPTIONS`. Headers: `Content-Type`, `X-Request-ID`.
+  Exposed: `X-Request-ID`.
+- `allow_credentials` is **false**: there are no cookies or credentials (D7).
+- Preflight responses cached with `Access-Control-Max-Age: 600`.
+- Empty or unset configuration disables CORS entirely.
+
+Note: if the frontend is served from the same origin as the API through one reverse proxy,
+CORS is not exercised in production at all. It exists for local development and any
+split-origin staging deployment.
+
+Today `OPTIONS /check` returns `405` with no CORS headers, so **a browser on another origin
+cannot call the API at all**. This is the single hard blocker for the frontend.
+
+---
+
+## 12. Request size, correlation and headers (Phase 2)
+
+- **Body limit:** 8 KiB, applied application-wide by FastAPI's `max_body_size` option
+  (available in FastAPI 0.165, disabled by default today; inspection requests are the only
+  routes that accept a body). Exceeding it returns `413` with
+  `error.kind = "payload_too_large"`. Today a 10 MB body is read and validated in full
+  before being rejected with `422`.
+- **`X-Request-ID`:** accepted from the client when it matches `[A-Za-z0-9._-]{1,128}`,
+  otherwise generated (UUID4). Always echoed on the response and included in the
+  per-request log line. Rejecting other characters prevents log injection.
+- **Security headers:** `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `X-Frame-Options: DENY`. HSTS and any CSP belong at the reverse proxy.
+- **`Cache-Control: no-store`** on inspection responses (Phase 1). Certificate state is
+  time-sensitive; a cached `200` would be actively misleading.
+
+---
+
+## 13. Preserved invariants
+
+These must not change in any phase of this milestone:
+
+1. Certificate findings are `200` with `verified: false` (D5).
+2. Tri-state semantics: `null` is never collapsed to `false`.
+3. SSRF protection: one resolution, every address classified, connection targets the
+   validated socket address, `DestinationPolicy.PUBLIC_ONLY` passed **explicitly** on the
+   API path.
+4. The inspection port is fixed at **443**; no port parameter is exposed over HTTP.
+5. `to_response()` remains the single `CheckResult → CheckResponse` mapping, shared with
+   the CLI.
+6. `app/checker.py` and `app/netguard.py` are not modified.
+7. The CLI and its exit-code contract are unaffected.
+8. Container hardening and the release pipeline are unaffected.
+
+---
+
+## 14. Documentation exposure (D9)
+
+| Endpoint | Production | Development |
+|---|---|---|
+| `/openapi.json` | enabled | enabled |
+| `/docs`, `/redoc` | disabled by default | enabled by configuration |
+
+Planned variable: `TLS_CHECKER_ENABLE_DOCS=1` to opt in. The OpenAPI schema stays available
+in production so tooling and contract tests can consume it, while the interactive pages are
+not exposed by default.
+
+---
+
+## 15. Testing strategy (Phase 5)
+
+The existing mocked API tests stay: they test API behaviour independently of DNS, networks
+and TLS, and run on every commit.
+
+Added integration tests exercise the real path — HTTP through the FastAPI application, the
+engine, DNS and TLS — against the existing fixture containers, using the test-only SSRF
+fixture exception (`TLS_CHECKER_TEST_MODE=1` plus the fixture hostname/IP). The production
+`PUBLIC_ONLY` policy is never weakened to make a test pass.
+
+Scenarios: valid certificate, expired certificate, wrong SAN, self-signed. Each asserts the
+**HTTP status and the JSON contract**, not just that something came back.
+
+Integration tests are separately marked (`-m integration`) and excluded by default, and run
+in an opt-in CI job.
+
+---
+
+## 16. Phased implementation
+
+| Phase | Scope | Touches |
+|---|---|---|
+| 0 | This document | `docs/` only |
+| 1 | `/v1/check`, deprecated alias, unified envelopes, OpenAPI completeness, `Cache-Control`, contract tests | `app/main.py`, `app/errors.py`, `app/schemas.py`, tests |
+| 2 | CORS, body limit, `X-Request-ID`, security headers, `/ready` | `app/main.py`, `app/config.py`, middleware, tests |
+| 3 | Per-IP rate limit, global concurrency semaphore, `Retry-After` | new module, `app/config.py`, tests |
+| 4 | **Not implemented** — authentication is out of scope (D7) | — |
+| 5 | Integration tests, proxy/Uvicorn validation | `tests/`, `docs/`, `compose.test.yaml` |
+
+One phase at a time, `make check` green, evidence recorded, no phase started before the
+previous is reviewed.
+
+---
+
+## 17. Open items needing a decision
+
+| # | Question | Proposal |
+|---|---|---|
+| O1 | `Sunset` date for `/check` | Set when Phase 1 lands; removal requires a separate decision |
+| O2 | Phase 3 default limits | 60 req/min per IP, burst 10; concurrency limit 8 |
+| O3 | Body-size limit | 8 KiB |
+| O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | Yes — declaring them is part of Phase 1 |
+| O5 | CORS origin configuration format | `TLS_CHECKER_CORS_ORIGINS`, comma-separated |
+
+**O6 — deployment requirement, not optional:** `--proxy-headers` with a specific
+`--forwarded-allow-ips` value (§10). Without it, per-IP rate limiting behind the reverse
+proxy would bucket every request under the proxy's address, and a wildcard would let clients
+forge their IP.
