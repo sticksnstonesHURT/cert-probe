@@ -1,20 +1,28 @@
 """Structured error envelope and global exception handlers.
 
-Certificate/DNS/connection findings from /check keep the ``CheckResponse``
-shape and are NOT wrapped in this envelope: those are successful API
-responses that *report* a finding, not protocol-level errors.
+Two shapes exist, and the split is by status code:
 
-This module covers protocol errors only:
+* ``2xx`` - :class:`app.schemas.CheckResponse`. A certificate finding is a
+  successful answer that *reports* a result, never an error.
+* every non-``2xx`` - :class:`ErrorEnvelope` from this module.
 
-    request validation (422)  -> kind="validation_error"
-    routing             (404) -> kind="not_found"
-    routing             (405) -> kind="method_not_allowed"
-    other HTTPException       -> kind="http_error"
-    unhandled exception (500) -> kind="internal_error"
+The envelope therefore carries two families of ``kind``: the API-layer kinds
+produced here, and the engine-failure kinds produced by ``app.checker``. It
+deliberately never carries a certificate-finding kind, because those are 200s.
+
+API-layer kinds:
+
+    request validation (422)      -> kind="validation_error"
+    routing             (404)     -> kind="not_found"
+    routing             (405)     -> kind="method_not_allowed"
+    other HTTPException           -> kind="http_error"
+    unhandled exception (500)     -> kind="internal_error"
+    reserved, not yet emitted     -> "payload_too_large", "rate_limited",
+                                     "capacity_exceeded"
 
 Validation failures carry per-field detail; every other kind has
-``details = null``. The unhandled-exception message is generic in the
-response and full-fidelity (with traceback) in the server log.
+``details = null``. The unhandled-exception message is generic in the response
+and full-fidelity (with traceback) in the server log.
 """
 
 from __future__ import annotations
@@ -31,13 +39,37 @@ from starlette.types import ExceptionHandler
 
 logger = logging.getLogger("app.errors")
 
+# Kinds produced by the API layer itself, where the request never reached an
+# inspection. The last three are reserved for later phases and are not emitted
+# yet (docs/api-v1.md).
 ErrorEnvelopeKind = Literal[
     "validation_error",
     "not_found",
     "method_not_allowed",
     "http_error",
     "internal_error",
+    "payload_too_large",
+    "rate_limited",
+    "capacity_exceeded",
 ]
+
+# Engine failure kinds that can appear in an envelope. Certificate findings
+# (expired, hostname_mismatch, certificate_invalid) are excluded on purpose:
+# they are 200 responses carrying a CheckResponse. Together with
+# CERTIFICATE_ERROR_KINDS this partitions ErrorKind, and a test pins that.
+InspectionErrorKind = Literal[
+    "blocked_destination",
+    "dns_failure",
+    "dns_timeout",
+    "dns_capacity_exceeded",
+    "connection_failure",
+    "connection_timeout",
+    "tls_timeout",
+    "unknown_error",
+]
+
+# What ``ErrorEnvelope.error.kind`` may be.
+ApiErrorKind = ErrorEnvelopeKind | InspectionErrorKind
 
 INTERNAL_ERROR_MESSAGE = "internal server error; see server logs"
 VALIDATION_ERROR_MESSAGE = "request body is invalid"
@@ -64,7 +96,7 @@ class ErrorBody(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    kind: ErrorEnvelopeKind
+    kind: ApiErrorKind
     message: str
     details: list[ValidationDetail] | None = None
 
@@ -83,17 +115,27 @@ def _strip_pydantic_value_prefix(message: str) -> str:
     return message
 
 
-def _envelope_response(
+# Certificate state is time-sensitive, so nothing served by the inspection
+# routes may be cached by a proxy or a browser.
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+def envelope_response(
     status_code: int,
-    kind: ErrorEnvelopeKind,
+    kind: ApiErrorKind,
     message: str,
     details: list[ValidationDetail] | None = None,
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
+    """Build the single error shape used by every non-2xx response."""
     payload = ErrorEnvelope(
         error=ErrorBody(kind=kind, message=message, details=details)
     ).model_dump(mode="json")
-    return JSONResponse(status_code=status_code, content=payload, headers=headers)
+    return JSONResponse(
+        status_code=status_code,
+        content=payload,
+        headers={**_NO_STORE, **(headers or {})},
+    )
 
 
 async def _handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -105,7 +147,7 @@ async def _handle_validation_error(request: Request, exc: RequestValidationError
         )
         for error in exc.errors()
     ]
-    return _envelope_response(
+    return envelope_response(
         status_code=422,
         kind="validation_error",
         message=VALIDATION_ERROR_MESSAGE,
@@ -116,18 +158,18 @@ async def _handle_validation_error(request: Request, exc: RequestValidationError
 async def _handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     headers = getattr(exc, "headers", None)
     if exc.status_code == 404:
-        return _envelope_response(
+        return envelope_response(
             status_code=404, kind="not_found", message=NOT_FOUND_MESSAGE, headers=headers
         )
     if exc.status_code == 405:
-        return _envelope_response(
+        return envelope_response(
             status_code=405,
             kind="method_not_allowed",
             message=METHOD_NOT_ALLOWED_MESSAGE,
             headers=headers,
         )
     detail = exc.detail if isinstance(exc.detail, str) and exc.detail else None
-    return _envelope_response(
+    return envelope_response(
         status_code=exc.status_code,
         kind="http_error",
         message=detail or GENERIC_HTTP_ERROR_MESSAGE,
@@ -143,9 +185,7 @@ async def _handle_unexpected_exception(request: Request, exc: Exception) -> JSON
         request.method,
         request.url.path,
     )
-    return _envelope_response(
-        status_code=500, kind="internal_error", message=INTERNAL_ERROR_MESSAGE
-    )
+    return envelope_response(status_code=500, kind="internal_error", message=INTERNAL_ERROR_MESSAGE)
 
 
 def register_exception_handlers(app: FastAPI) -> None:

@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import netguard
-from app.checker import CheckError, CheckResult, ErrorKind
+from app.checker import CERTIFICATE_ERROR_KINDS, CheckError, CheckResult, ErrorKind
 from app.config import ConfigError, Settings, get_settings
 from app.main import create_app
 
@@ -92,16 +92,29 @@ def test_check_rejects_non_string_hostname(client: TestClient) -> None:
         ("unknown_error", 500),
     ],
 )
-def test_error_kind_to_http_status(
+def test_error_kind_maps_to_status_and_body_shape(
     client: TestClient, kind: ErrorKind, expected_status: int
 ) -> None:
+    """Status *and* body shape are pinned for every kind.
+
+    Findings are 200 and keep ``CheckResponse``; every other kind is the error
+    envelope. Asserting only ``error.kind`` would pass for both shapes, which is
+    how the original inconsistency stayed invisible.
+    """
     fake = CheckResult(
         hostname="example.com", verified=False, error=CheckError(kind=kind, message="x")
     )
     with patch("app.main.check_certificate", return_value=fake):
-        response = client.post("/check", json={"hostname": "example.com"})
+        response = client.post("/v1/check", json={"hostname": "example.com"})
+
     assert response.status_code == expected_status
-    assert response.json()["error"]["kind"] == kind
+    body = response.json()
+    assert body["error"]["kind"] == kind
+    if expected_status == 200:
+        assert "hostname" in body
+    else:
+        assert set(body) == {"error"}
+        assert set(body["error"]) == {"kind", "message", "details"}
 
 
 def test_create_app_does_not_read_environment_until_startup(
@@ -192,3 +205,116 @@ def test_check_endpoint_works_after_sequential_lifespans() -> None:
 
     finally:
         netguard.reset_dns_executor_for_tests()
+
+
+# --- API v1 contract (docs/api-v1.md) ---
+
+
+def test_v1_check_returns_check_response(client: TestClient) -> None:
+    fake = CheckResult(hostname="example.com", verified=True, hostname_verified=True)
+    with patch("app.main.check_certificate", return_value=fake):
+        response = client.post("/v1/check", json={"hostname": "example.com"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["verified"] is True
+    assert body["hostname"] == "example.com"
+    assert body["error"] is None
+
+
+@pytest.mark.parametrize("kind", sorted(CERTIFICATE_ERROR_KINDS))
+def test_every_certificate_finding_stays_200(client: TestClient, kind: ErrorKind) -> None:
+    """A finding is a successful answer: 200 with verified=false, never an error."""
+    fake = CheckResult(
+        hostname="example.com", verified=False, error=CheckError(kind=kind, message="x")
+    )
+    with patch("app.main.check_certificate", return_value=fake):
+        response = client.post("/v1/check", json={"hostname": "example.com"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["verified"] is False
+    assert body["error"]["kind"] == kind
+
+
+def test_infrastructure_failure_uses_the_error_envelope(client: TestClient) -> None:
+    fake = CheckResult(
+        hostname="example.com",
+        error=CheckError(kind="dns_failure", message="DNS resolution failed"),
+    )
+    with patch("app.main.check_certificate", return_value=fake):
+        response = client.post("/v1/check", json={"hostname": "example.com"})
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "error": {
+            "kind": "dns_failure",
+            "message": "DNS resolution failed",
+            "details": None,
+        }
+    }
+
+
+def test_legacy_alias_matches_the_canonical_path(client: TestClient) -> None:
+    fake = CheckResult(hostname="example.com", verified=True, hostname_verified=True)
+    with patch("app.main.check_certificate", return_value=fake):
+        canonical = client.post("/v1/check", json={"hostname": "example.com"})
+        legacy = client.post("/check", json={"hostname": "example.com"})
+
+    assert canonical.status_code == legacy.status_code == 200
+    assert canonical.json() == legacy.json()
+    assert "deprecation" not in canonical.headers
+    assert legacy.headers["deprecation"] == "true"
+
+
+def test_legacy_alias_signals_deprecation_on_failures_too(client: TestClient) -> None:
+    fake = CheckResult(
+        hostname="localhost",
+        error=CheckError(kind="blocked_destination", message="loopback"),
+    )
+    with patch("app.main.check_certificate", return_value=fake):
+        response = client.post("/check", json={"hostname": "localhost"})
+
+    assert response.status_code == 403
+    assert response.headers["deprecation"] == "true"
+    assert set(response.json()) == {"error"}
+
+
+def test_cache_control_is_no_store_on_inspection_responses(client: TestClient) -> None:
+    verified = CheckResult(hostname="example.com", verified=True, hostname_verified=True)
+    blocked = CheckResult(
+        hostname="localhost",
+        error=CheckError(kind="blocked_destination", message="loopback"),
+    )
+    with patch("app.main.check_certificate", return_value=verified):
+        ok = client.post("/v1/check", json={"hostname": "example.com"})
+    with patch("app.main.check_certificate", return_value=blocked):
+        failed = client.post("/v1/check", json={"hostname": "localhost"})
+    invalid = client.post("/v1/check", json={"hostname": "127.0.0.1"})
+
+    # Certificate state is time-sensitive: neither a result nor a failure is cacheable.
+    assert ok.headers["cache-control"] == "no-store"
+    assert failed.headers["cache-control"] == "no-store"
+    assert invalid.headers["cache-control"] == "no-store"
+
+
+def test_openapi_documents_the_envelope_for_every_failure_status(
+    client: TestClient,
+) -> None:
+    """Generated clients must be able to describe a failure, not just a success."""
+    spec = client.get("/openapi.json").json()
+    assert "ErrorEnvelope" in spec["components"]["schemas"]
+
+    for path in ("/v1/check", "/check"):
+        responses = spec["paths"][path]["post"]["responses"]
+        success = responses["200"]["content"]["application/json"]["schema"]
+        assert success["$ref"].endswith("/CheckResponse")
+        for status in ("403", "422", "500", "502", "503", "504"):
+            ref = responses[status]["content"]["application/json"]["schema"]["$ref"]
+            assert ref.endswith("/ErrorEnvelope"), f"{path} {status} documents {ref}"
+
+
+def test_openapi_marks_only_the_legacy_path_deprecated(client: TestClient) -> None:
+    spec = client.get("/openapi.json").json()
+    assert spec["paths"]["/check"]["post"].get("deprecated") is True
+    assert not spec["paths"]["/v1/check"]["post"].get("deprecated", False)

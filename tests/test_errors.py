@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from typing import get_args
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.checker import CheckError, CheckResult
+from app.checker import CERTIFICATE_ERROR_KINDS, CheckError, CheckResult, ErrorKind
 from app.config import Settings
+from app.errors import ErrorEnvelopeKind, InspectionErrorKind
 from app.main import create_app
 
 
@@ -115,7 +117,7 @@ def test_internal_error_is_logged(
     assert any("unhandled exception" in r.message and "/check" in r.message for r in caplog.records)
 
 
-# --- /check findings must keep their existing shape ---
+# --- findings keep CheckResponse; every failure uses the envelope ---
 
 
 def test_certificate_finding_keeps_check_response_shape(client: TestClient) -> None:
@@ -135,7 +137,7 @@ def test_certificate_finding_keeps_check_response_shape(client: TestClient) -> N
     assert body["error"]["message"] == "certificate has expired"
 
 
-def test_upstream_failure_keeps_check_response_shape(client: TestClient) -> None:
+def test_upstream_failure_uses_error_envelope(client: TestClient) -> None:
     fake = CheckResult(
         hostname="example.com",
         verified=None,
@@ -145,6 +147,25 @@ def test_upstream_failure_keeps_check_response_shape(client: TestClient) -> None
         response = client.post("/check", json={"hostname": "example.com"})
 
     assert response.status_code == 502
-    body = response.json()
-    assert body["hostname"] == "example.com"
-    assert body["error"]["kind"] == "dns_failure"
+    assert response.json() == {
+        "error": {
+            "kind": "dns_failure",
+            "message": "DNS resolution failed",
+            "details": None,
+        }
+    }
+
+
+def test_envelope_kind_taxonomy_partitions_error_kind() -> None:
+    """Every ErrorKind is either a finding (200) or an envelope kind.
+
+    Adding an ErrorKind without deciding which side it belongs on fails here,
+    instead of silently producing an undefined ``error.kind``.
+    """
+    all_kinds = set(get_args(ErrorKind))
+    inspection = set(get_args(InspectionErrorKind))
+    envelope = set(get_args(ErrorEnvelopeKind))
+
+    assert inspection | CERTIFICATE_ERROR_KINDS == all_kinds
+    assert inspection.isdisjoint(CERTIFICATE_ERROR_KINDS)
+    assert envelope.isdisjoint(all_kinds)

@@ -1,10 +1,10 @@
 # API v1 contract
 
-**Status: agreed contract, not yet implemented.** This document is the specification for
-Phase 1 onward. Nothing described here exists in code until the corresponding phase lands;
-where a section says "planned", it is not yet true of the running service.
+**Status: Phase 0 approved; Phase 1 implemented.** Phases 2, 3 and 5 remain specifications:
+where a section says "planned" or gives a future phase, it is not yet true of the running
+service.
 
-Contract version: **v1** · Document written against application version `0.3.1`.
+Contract version: **v1** · Written against application version `0.3.1`.
 
 Related: `docs/cli.md` (CLI contract), `docs/ci-cd.md` (pipelines), README (operations).
 
@@ -198,8 +198,8 @@ influenced by a man-in-the-middle and never affects `verified`.
 
 ## 6. Error contract — `ErrorEnvelope` (all non-`2xx`)
 
-**Planned change in Phase 1.** Today the service returns two different shapes on the same
-endpoint (§6.4). Phase 1 collapses all failures into one.
+**Implemented in Phase 1.** Before it, the service returned two different shapes on the same
+endpoint (§6.4). Every failure now uses one shape.
 
 ### 6.1 Shape
 
@@ -275,11 +275,11 @@ so `app/checker.py` is not touched.
 {"error": {"kind": "rate_limited", "message": "rate limit exceeded", "details": null}}
 ```
 
-### 6.4 Current behaviour, and why this changes
+### 6.4 Before and after Phase 1
 
-Measured against the running application today:
+Measured against the running application before the change:
 
-| Case | Status | Body today | Body after Phase 1 |
+| Case | Status | Body before Phase 1 | Body now |
 |---|---|---|---|
 | Certificate finding | 200 | `CheckResponse` | unchanged |
 | `blocked_destination` | 403 | `CheckResponse` | `ErrorEnvelope` |
@@ -321,7 +321,8 @@ the frontend is written against `/v1/check`.
 
 Planned behaviour (Phase 1):
 
-- Responses carry `Deprecation: true` and `Sunset: <HTTP-date>`.
+- Responses carry `Deprecation: true`.
+- No `Sunset` header yet: the removal date is undecided (item O1).
 - The OpenAPI operation is marked `deprecated: true` with a description pointing at
   `/v1/check`.
 - Both paths share one implementation; the alias is a route registration, not a second
@@ -464,7 +465,7 @@ in an opt-in CI job.
 | Phase | Scope | Touches |
 |---|---|---|
 | 0 | This document | `docs/` only |
-| 1 | `/v1/check`, deprecated alias, unified envelopes, OpenAPI completeness, `Cache-Control`, contract tests | `app/main.py`, `app/errors.py`, `app/schemas.py`, tests |
+| 1 | **Implemented.** `/v1/check`, deprecated alias, unified envelopes, OpenAPI completeness, `Cache-Control`, contract tests | `app/main.py`, `app/errors.py`, tests |
 | 2 | CORS, body limit, `X-Request-ID`, security headers, `/ready` | `app/main.py`, `app/config.py`, middleware, tests |
 | 3 | Per-IP rate limit, global concurrency semaphore, `Retry-After` | new module, `app/config.py`, tests |
 | 4 | **Not implemented** — authentication is out of scope (D7) | — |
@@ -482,7 +483,7 @@ previous is reviewed.
 | O1 | `Sunset` date for `/check` | Set when Phase 1 lands; removal requires a separate decision |
 | O2 | Phase 3 default limits | 60 req/min per IP, burst 10; concurrency limit 8 |
 | O3 | Body-size limit | 8 KiB |
-| O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | Yes — declaring them is part of Phase 1 |
+| O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | **Done in Phase 1** — declared for both paths |
 | O5 | CORS origin configuration format | `TLS_CHECKER_CORS_ORIGINS`, comma-separated |
 
 **O6 — deployment requirement, not optional:** `--proxy-headers` with a specific

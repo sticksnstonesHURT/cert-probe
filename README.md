@@ -96,7 +96,10 @@ Returns `{"status":"ok"}`.
 This is a liveness answer only: it does not resolve DNS, open a connection or touch TLS.
 <br>
 
-### `POST /check`
+### `POST /v1/check`
+
+Canonical inspection endpoint. `POST /check` remains as a deprecated alias with identical
+behaviour; it carries `Deprecation: true` and is marked deprecated in the OpenAPI document.
 
 Request body:
 
@@ -113,8 +116,11 @@ Validation failures return `422` with the error envelope described below.
 
 ### Response semantics
 
-A certificate finding is a successful answer, so it returns `200`. 
-Only protocol and infrastructure failures use non-2xx statuses.
+A certificate finding is a successful answer, so it returns `200` with a `CheckResponse` body. 
+Every non-2xx response uses the error envelope described below, so a client can choose what
+to parse from `response.ok` alone.
+
+Certificate answers:
 <br>
 
 | Condition | HTTP | `verified` | `hostname_verified` | `error.kind` |
@@ -123,25 +129,34 @@ Only protocol and infrastructure failures use non-2xx statuses.
 | Expired certificate | 200 | `false` | `null` | `expired` |
 | SAN does not match hostname | 200 | `false` | `false` | `hostname_mismatch` |
 | Untrusted chain, e.g. self-signed | 200 | `false` | `null` | `certificate_invalid` |
-| Destination blocked by policy | 403 | `null` | `null` | `blocked_destination` |
-| DNS failure | 502 | `null` | `null` | `dns_failure` |
-| DNS timeout | 504 | `null` | `null` | `dns_timeout` |
-| DNS capacity exhausted | 503 | `null` | `null` | `dns_capacity_exceeded` |
-| Connection failure | 502 | `null` | `null` | `connection_failure` |
-| Connection timeout | 504 | `null` | `null` | `connection_timeout` |
-| TLS handshake timeout | 504 | `null` | `null` | `tls_timeout` |
-| Unexpected failure | 500 | `null` | `null` | `unknown_error` |
+
+Failures — `CheckResponse` fields are absent, the body is the envelope:
+<br>
+
+| Condition | HTTP | `error.kind` |
+|---|---|---|
+| Destination blocked by policy | 403 | `blocked_destination` |
+| DNS failure | 502 | `dns_failure` |
+| DNS timeout | 504 | `dns_timeout` |
+| DNS capacity exhausted | 503 | `dns_capacity_exceeded` |
+| Connection failure | 502 | `connection_failure` |
+| Connection timeout | 504 | `connection_timeout` |
+| TLS handshake timeout | 504 | `tls_timeout` |
+| Unexpected failure | 500 | `unknown_error` |
 <br>
 
 `hostname_verified` is `false` only for `hostname_mismatch`. 
 The other certificate failures stop at chain verification, before a hostname check runs, so they report `null` rather than `false`. 
 
-In the rare case where a handshake succeeds but the certificate cannot be parsed, the response is `500 unknown_error` with `verified: true`.
+In the rare case where a handshake succeeds but the certificate cannot be parsed, verification
+did succeed but no report can be produced. That is a `500 unknown_error` in the envelope; the
+partial success is recorded in the server log, not in the response.
 <br>
 
 ### Protocol errors
 
-Validation, routing and unhandled errors use a separate envelope, because they are not certificate findings:
+Validation, routing and unhandled errors use the same envelope, because none of them is a
+certificate finding:
 
 ```json
 {
@@ -159,8 +174,11 @@ Validation, routing and unhandled errors use a separate envelope, because they a
 }
 ```
 
-`kind` is one of `validation_error` (422), `not_found` (404), `method_not_allowed` (405), `http_error` (other HTTP errors) or `internal_error` (500). 
+`kind` is one of `validation_error` (422), `not_found` (404), `method_not_allowed` (405), `http_error` (other HTTP errors) or `internal_error` (500) for request-level problems, and one of the inspection kinds listed above for failures that prevented an answer. 
 Only validation errors carry `details`.
+
+Inspection responses carry `Cache-Control: no-store`, because certificate state is
+time-sensitive.
 
 FastAPI's generated documentation is available at `/docs`, `/redoc` and `/openapi.json`. 
 Like the API itself, these are unauthenticated.
@@ -657,4 +675,5 @@ They describe where this deployment saturates and how it fails; they are not a s
 | [docs/amd64-verification.md](docs/amd64-verification.md) | Native AMD64 build and validation, including a DNS incident log |
 | [docs/graceful-shutdown.md](docs/graceful-shutdown.md) | Signal path, drain behaviour and stop grace-period guidance |
 | [docs/cli.md](docs/cli.md) | CLI design, output and exit-code contracts, release conventions |
+| [docs/api-v1.md](docs/api-v1.md) | API v1 contract: endpoints, response shapes, status codes, error taxonomy |
 | [docs/ci-cd.md](docs/ci-cd.md) | CI/CD pipeline end to end: PR validation, publishing and releases |
