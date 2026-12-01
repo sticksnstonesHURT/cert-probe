@@ -96,6 +96,15 @@ Returns `{"status":"ok"}`.
 This is a liveness answer only: it does not resolve DNS, open a connection or touch TLS.
 <br>
 
+### `GET /ready`
+
+Readiness state: `{"status":"ready"}` with HTTP `200` once startup has finished, and
+`{"status":"draining"}` with HTTP `503` once shutdown has begun.
+Like `/health` it performs no DNS or TLS work: it reports the process lifecycle, not whether
+an arbitrary destination is reachable.
+Use `/health` for liveness restarts and `/ready` to drain a proxy before stopping the container.
+<br>
+
 ### `POST /v1/check`
 
 Canonical inspection endpoint. `POST /check` remains as a deprecated alias with identical
@@ -180,8 +189,10 @@ Only validation errors carry `details`.
 Inspection responses carry `Cache-Control: no-store`, because certificate state is
 time-sensitive.
 
-FastAPI's generated documentation is available at `/docs`, `/redoc` and `/openapi.json`. 
-Like the API itself, these are unauthenticated.
+FastAPI's OpenAPI schema is always served at `/openapi.json`.
+The interactive pages at `/docs` and `/redoc` are **disabled by default** and enabled with
+`TLS_CHECKER_ENABLE_DOCS=1`, so a production deployment does not publish them.
+Like the API itself, anything exposed here is unauthenticated.
 
 ---
 
@@ -311,6 +322,8 @@ Invalid configuration aborts the process rather than falling back to a default.
 | `TLS_CHECKER_TLS_HANDSHAKE_TIMEOUT` | `5.0` | TLS handshake budget, seconds |
 | `TLS_CHECKER_OVERALL_DEADLINE` | `10.0` | Whole-request budget, seconds; must be at least the largest phase timeout and at most `30.0` |
 | `TLS_CHECKER_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
+| `TLS_CHECKER_CORS_ORIGINS` | unset | Comma-separated origin allowlist for the browser frontend, for example `https://app.example.com`. Unset disables CORS. Wildcards and non-origin values are rejected at startup |
+| `TLS_CHECKER_ENABLE_DOCS` | unset | `1` enables `/docs` and `/redoc`. `/openapi.json` is always available |
 
 Each phase timeout is applied as `min(phase_timeout, time remaining)`, so the overall deadline always wins. An empty variable is treated as unset.
 
@@ -582,10 +595,13 @@ These are the versions the project was tested with, not minimum requirements.
 - Each `/check` produces one structured log line:
 
 	```
-	ts=2026-11-02T11:24:13.064Z level=INFO logger=app.main msg=check hostname=example.com
+	ts=2026-11-02T11:24:13.064Z level=INFO logger=app.main msg=check
+	request_id=9eeac089261b4097a2fba115fbe48916 hostname=example.com
 	outcome=ok verified=True status=200 duration_ms=279 address_count=4
 	dns_duration_ms=105 method=POST path=/check
 	```
+
+- `request_id` is the value echoed in `X-Request-ID`. A client-supplied ID is used only when it matches `[A-Za-z0-9._-]{1,128}`; otherwise a fresh one is generated, so a client cannot choose what appears in a log line.
 
 - The hostname is logged; error messages, resolved IP addresses, certificate subject and issuer, request bodies and client addresses are not. Set `TLS_CHECKER_LOG_LEVEL` to change verbosity.
 

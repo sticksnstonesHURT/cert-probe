@@ -15,6 +15,7 @@ from app.config import Settings
 from app.main import create_app
 
 FIELDS = (
+    "request_id",
     "hostname",
     "outcome",
     "verified",
@@ -56,7 +57,7 @@ def _fake(**kwargs: object) -> CheckResult:
     return CheckResult(hostname="example.com", **kwargs)  # type: ignore[arg-type]
 
 
-def test_success_logs_all_nine_fields(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
+def test_success_logs_every_field(client: TestClient, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="app.main")
     fake = _fake(
         verified=True,

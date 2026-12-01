@@ -29,10 +29,12 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import re
 import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 ENV_PREFIX = "TLS_CHECKER_"
 
@@ -52,6 +54,11 @@ _RFC1918_NETWORKS = (
     ipaddress.IPv4Network("172.16.0.0/12"),
     ipaddress.IPv4Network("192.168.0.0/16"),
 )
+
+# A DNS label: alphanumeric at both ends, hyphens only in between, at most 63
+# characters. Applied with fullmatch() so the whole label must match.
+_HOSTNAME_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_MAX_HOSTNAME_LENGTH = 253
 
 
 class ConfigError(ValueError):
@@ -84,6 +91,96 @@ def _read_str_opt(env: Mapping[str, str], name: str) -> str | None:
     return raw.strip()
 
 
+def _read_origins(env: Mapping[str, str], name: str) -> tuple[str, ...]:
+    """Parse a comma-separated origin allowlist. Empty or unset disables CORS."""
+    raw = env.get(name)
+    if raw is None or not raw.strip():
+        return ()
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _validate_cors_hostname(hostname: str) -> None:
+    """Reject malformed DNS names, while still allowing IP literals and single labels.
+
+    ``localhost`` is a single label and stays valid. ``app..example.com`` (empty label),
+    ``-app.example.com`` (leading hyphen) and ``app_.example.com`` (underscore) are not
+    DNS names, and an origin containing one would never match a browser's ``Origin``
+    header.
+    """
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        pass
+    else:
+        return
+
+    if len(hostname) > _MAX_HOSTNAME_LENGTH:
+        raise ConfigError(
+            "TLS_CHECKER_CORS_ORIGINS entry has a hostname longer than "
+            f"{_MAX_HOSTNAME_LENGTH} characters: {hostname!r}"
+        )
+    for label in hostname.split("."):
+        if not _HOSTNAME_LABEL.fullmatch(label):
+            raise ConfigError(
+                "TLS_CHECKER_CORS_ORIGINS entry has a malformed hostname label "
+                f"{label!r}: {hostname!r}"
+            )
+
+
+def _validate_origin(origin: str) -> None:
+    """Reject anything that is not an explicit absolute http(s) origin.
+
+    The authority is validated rather than only scheme and netloc: a bad port, an empty
+    port, userinfo, a missing host or whitespace in the host are all real configuration
+    mistakes, and each one would otherwise be stored and silently never match a
+    browser's ``Origin`` header.
+    """
+    if "*" in origin:
+        raise ConfigError(
+            "TLS_CHECKER_CORS_ORIGINS must list explicit origins; wildcards are not "
+            f"permitted, got {origin!r}"
+        )
+
+    # urlsplit() raises for a malformed authority (an unclosed IPv6 bracket, for
+    # example) and parts.port raises for a non-numeric or out-of-range port. Both are
+    # configuration errors, so they surface as ConfigError rather than ValueError.
+    try:
+        parts = urlsplit(origin)
+        port = parts.port
+    except ValueError as exc:
+        raise ConfigError(
+            f"TLS_CHECKER_CORS_ORIGINS entry is not a valid origin: {origin!r} ({exc})"
+        ) from exc
+
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        raise ConfigError(
+            "TLS_CHECKER_CORS_ORIGINS entries must be absolute http(s) origins such as "
+            f"'https://app.example.com'; got {origin!r}"
+        )
+    if parts.path or parts.query or parts.fragment:
+        raise ConfigError(
+            "TLS_CHECKER_CORS_ORIGINS entries must be origins only, with no path, query "
+            f"or fragment; got {origin!r}"
+        )
+    if "@" in parts.netloc:
+        raise ConfigError(
+            "TLS_CHECKER_CORS_ORIGINS entries must not contain credentials or userinfo; "
+            f"got {origin!r}"
+        )
+    if parts.netloc.endswith(":"):
+        raise ConfigError(f"TLS_CHECKER_CORS_ORIGINS entry has an empty port: {origin!r}")
+
+    hostname = parts.hostname
+    if not hostname:
+        raise ConfigError(f"TLS_CHECKER_CORS_ORIGINS entry has no host: {origin!r}")
+    if any(character.isspace() for character in hostname):
+        raise ConfigError(f"TLS_CHECKER_CORS_ORIGINS entry has whitespace in the host: {origin!r}")
+    _validate_cors_hostname(hostname)
+    if port is not None and not 1 <= port <= 65535:
+        # urlsplit already rejects out-of-range ports; kept as an explicit guard.
+        raise ConfigError(f"TLS_CHECKER_CORS_ORIGINS entry has an invalid port: {origin!r}")
+
+
 @dataclass(frozen=True)
 class Settings:
     """Validated, immutable runtime configuration."""
@@ -96,6 +193,8 @@ class Settings:
     fixture_hostname: str | None = None
     fixture_ip: str | None = None
     additional_ca_file: str | None = None
+    cors_origins: tuple[str, ...] = ()
+    enable_docs: bool = False
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -124,6 +223,16 @@ class Settings:
                 f"overall_deadline_seconds must not exceed {MAX_OVERALL_DEADLINE_SECONDS}s; "
                 f"got {self.overall_deadline_seconds}s"
             )
+
+        # --- CORS allowlist ---
+        # Normalise a trailing slash so ordering of the configured value does not
+        # matter, then validate; *_validate_origin* refuses wildcards and anything
+        # that is not a bare origin.
+        normalised_origins = tuple(origin.rstrip("/") for origin in self.cors_origins)
+        if normalised_origins != self.cors_origins:
+            object.__setattr__(self, "cors_origins", normalised_origins)
+        for origin in normalised_origins:
+            _validate_origin(origin)
 
         # --- test-fixture validation ---
         any_fixture_field = (
@@ -183,6 +292,8 @@ class Settings:
             fixture_hostname=_read_str_opt(env, f"{ENV_PREFIX}FIXTURE_HOSTNAME"),
             fixture_ip=_read_str_opt(env, f"{ENV_PREFIX}FIXTURE_IP"),
             additional_ca_file=_read_str_opt(env, f"{ENV_PREFIX}ADDITIONAL_CA_FILE"),
+            cors_origins=_read_origins(env, f"{ENV_PREFIX}CORS_ORIGINS"),
+            enable_docs=_read_bool_flag(env, f"{ENV_PREFIX}ENABLE_DOCS"),
         )
 
 

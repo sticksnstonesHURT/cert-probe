@@ -253,3 +253,118 @@ def test_test_mode_only_accepts_one(raw: str) -> None:
     env[f"{ENV_PREFIX}TEST_MODE"] = raw
     with pytest.raises(ConfigError, match="TEST_MODE"):
         Settings.from_env(env)
+
+
+# --- CORS allowlist ---
+
+
+def test_cors_origins_default_to_disabled() -> None:
+    assert Settings.from_env({}).cors_origins == ()
+
+
+def test_cors_origins_are_parsed_from_the_environment() -> None:
+    env = {f"{ENV_PREFIX}CORS_ORIGINS": "https://app.example.com, http://localhost:5173"}
+
+    assert Settings.from_env(env).cors_origins == (
+        "https://app.example.com",
+        "http://localhost:5173",
+    )
+
+
+def test_cors_origin_trailing_slash_is_normalised() -> None:
+    assert Settings(cors_origins=("https://app.example.com/",)).cors_origins == (
+        "https://app.example.com",
+    )
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "*",
+        "https://*.example.com",
+        "https://app.example.com/path",
+        "https://app.example.com?q=1",
+        "ftp://app.example.com",
+        "app.example.com",
+        "https://user:secret@app.example.com",
+    ],
+)
+def test_invalid_cors_origin_is_rejected(origin: str) -> None:
+    with pytest.raises(ConfigError, match="CORS_ORIGINS"):
+        Settings(cors_origins=(origin,))
+
+
+# --- documentation endpoints ---
+
+
+def test_docs_are_disabled_by_default() -> None:
+    assert Settings.from_env({}).enable_docs is False
+
+
+def test_docs_can_be_enabled() -> None:
+    assert Settings.from_env({f"{ENV_PREFIX}ENABLE_DOCS": "1"}).enable_docs is True
+
+
+def test_docs_flag_rejects_other_values() -> None:
+    with pytest.raises(ConfigError, match="ENABLE_DOCS"):
+        Settings.from_env({f"{ENV_PREFIX}ENABLE_DOCS": "true"})
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://app.example.com:notaport",  # non-numeric port
+        "https://app.example.com:443:443",  # two ports
+        "https://app.example.com:",  # empty port
+        "https://app example.com",  # whitespace in the host
+        "https://app.example.com ",  # trailing whitespace
+        "https://@app.example.com",  # empty userinfo
+        "https://:8080",  # no host at all
+        "https://[::1",  # malformed IPv6 authority
+    ],
+)
+def test_malformed_cors_authority_is_rejected(origin: str) -> None:
+    with pytest.raises(ConfigError, match="CORS_ORIGINS"):
+        Settings(cors_origins=(origin,))
+
+
+@pytest.mark.parametrize("port", [0, 65536, 70000])
+def test_out_of_range_cors_port_is_rejected(port: int) -> None:
+    with pytest.raises(ConfigError, match="CORS_ORIGINS"):
+        Settings(cors_origins=(f"https://app.example.com:{port}",))
+
+
+def test_explicit_cors_port_is_accepted() -> None:
+    settings = Settings(cors_origins=("https://app.example.com:8443",))
+
+    assert settings.cors_origins == ("https://app.example.com:8443",)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://app..example.com",  # empty label
+        "https://-app.example.com",  # leading hyphen
+        "https://app_.example.com",  # underscore
+    ],
+)
+def test_malformed_cors_hostname_is_rejected(origin: str) -> None:
+    with pytest.raises(ConfigError, match="CORS_ORIGINS"):
+        Settings(cors_origins=(origin,))
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://app.example.com",  # ordinary DNS name
+        "https://a-b.example.com",  # interior hyphen
+        "https://xn--bcher-kva.example",  # punycode label
+        "http://localhost",  # single label
+        "http://localhost:5173",
+        "http://127.0.0.1:8000",  # IPv4
+        "http://[::1]",  # IPv6
+        "http://[::1]:5173",
+    ],
+)
+def test_valid_cors_hosts_are_accepted(origin: str) -> None:
+    assert Settings(cors_origins=(origin,)).cors_origins == (origin,)

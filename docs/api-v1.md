@@ -1,6 +1,6 @@
 # API v1 contract
 
-**Status: Phase 0 approved; Phase 1 implemented.** Phases 2, 3 and 5 remain specifications:
+**Status: Phase 0 approved; Phases 1–2 implemented.** Phases 3 and 5 remain specifications:
 where a section says "planned" or gives a future phase, it is not yet true of the running
 service.
 
@@ -74,11 +74,13 @@ answer**, not a failure of the request.
 | `POST` | `/v1/check` | Inspect a hostname's certificate (**canonical**) | yes |
 | `POST` | `/check` | Deprecated alias for `/v1/check` | no — see §8 |
 | `GET` | `/health` | Liveness: process is up. No DNS, no TLS | no |
-| `GET` | `/ready` | Readiness: started and not draining (planned, Phase 2) | no |
+| `GET` | `/ready` | Readiness: started and not draining. No DNS, no TLS | no |
 | `GET` | `/openapi.json` | Machine-readable contract | no |
 
 `/health` and `/ready` are deliberately unversioned: they are infrastructure probes, and
-their contract is a status code rather than a document body.
+their contract is a status code plus a one-field body (`{"status": ...}`). They are the one
+place that does **not** use the error envelope, because a probe answer must stay trivial to
+parse; `/ready` returns `503` with `{"status": "draining"}` while shutting down.
 
 Only `POST` is accepted on the inspection endpoints; other methods return `405` in the
 standard error envelope.
@@ -375,37 +377,49 @@ of 10 per IP; `Retry-After` computed from the refill rate.
 
 ---
 
-## 11. CORS (Phase 2)
+## 11. CORS (Phase 2 — implemented)
 
 - Explicit origin allowlist from configuration. **Never** `*` (D6).
-- Proposed variable: `TLS_CHECKER_CORS_ORIGINS`, comma-separated absolute origins.
+- Variable: `TLS_CHECKER_CORS_ORIGINS`, comma-separated absolute origins. Unset or empty
+  disables CORS entirely, and the middleware is then not installed at all.
+- Entries are validated at startup: a wildcard, a path, a query, credentials or a
+  non-http(s) scheme is a `ConfigError` that aborts the process. A trailing slash is
+  normalised away.
 - Methods: `GET`, `POST`, `OPTIONS`. Headers: `Content-Type`, `X-Request-ID`.
   Exposed: `X-Request-ID`.
 - `allow_credentials` is **false**: there are no cookies or credentials (D7).
 - Preflight responses cached with `Access-Control-Max-Age: 600`.
-- Empty or unset configuration disables CORS entirely.
+
+CORS is the outermost layer, so its headers also reach `413` and error responses.
+
+One deliberate exception to the envelope contract: Starlette rejects a preflight from a
+non-allowed origin itself, with a plain-text `400` and no CORS headers. A browser surfaces
+that as a CORS failure; it is not an inspection response and never reaches our handlers.
 
 Note: if the frontend is served from the same origin as the API through one reverse proxy,
 CORS is not exercised in production at all. It exists for local development and any
 split-origin staging deployment.
 
-Today `OPTIONS /check` returns `405` with no CORS headers, so **a browser on another origin
-cannot call the API at all**. This is the single hard blocker for the frontend.
-
 ---
 
-## 12. Request size, correlation and headers (Phase 2)
+## 12. Request size, correlation and headers (Phase 2 — implemented)
 
-- **Body limit:** 8 KiB, applied application-wide by FastAPI's `max_body_size` option
-  (available in FastAPI 0.165, disabled by default today; inspection requests are the only
-  routes that accept a body). Exceeding it returns `413` with
-  `error.kind = "payload_too_large"`. Today a 10 MB body is read and validated in full
-  before being rejected with `422`.
-- **`X-Request-ID`:** accepted from the client when it matches `[A-Za-z0-9._-]{1,128}`,
-  otherwise generated (UUID4). Always echoed on the response and included in the
-  per-request log line. Rejecting other characters prevents log injection.
+- **Body limit:** 8 KiB (`MAX_BODY_SIZE_BYTES`), enforced by `app/middleware.py`
+  `BodyLimitMiddleware`. Exceeding it returns `413` with
+  `error.kind = "payload_too_large"` — the same envelope as every other failure, and with the
+  request ID and security headers intact.
+
+  This is deliberately **not** FastAPI's `max_body_size`: that middleware runs outside the
+  application's own middleware and answers with plain text, so the body would not match the
+  contract and would carry no headers. The limit also counts bytes as they arrive, so a
+  chunked upload without `Content-Length` cannot bypass it.
+- **`X-Request-ID`:** always present on the response. A client-supplied value is echoed only
+  when it matches `[A-Za-z0-9._-]{1,128}`; anything else is replaced by a generated UUID4, and
+  the value is written to the per-request log line. Bounding and restricting the value is what
+  prevents log injection.
 - **Security headers:** `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
-  `X-Frame-Options: DENY`. HSTS and any CSP belong at the reverse proxy.
+  `X-Frame-Options: DENY`, on every API response including probes. HSTS and any CSP belong at
+  the reverse proxy.
 - **`Cache-Control: no-store`** on inspection responses (Phase 1). Certificate state is
   time-sensitive; a cached `200` would be actively misleading.
 
@@ -429,16 +443,16 @@ These must not change in any phase of this milestone:
 
 ---
 
-## 14. Documentation exposure (D9)
+## 14. Documentation exposure (D9 — implemented)
 
 | Endpoint | Production | Development |
 |---|---|---|
 | `/openapi.json` | enabled | enabled |
 | `/docs`, `/redoc` | disabled by default | enabled by configuration |
 
-Planned variable: `TLS_CHECKER_ENABLE_DOCS=1` to opt in. The OpenAPI schema stays available
-in production so tooling and contract tests can consume it, while the interactive pages are
-not exposed by default.
+`TLS_CHECKER_ENABLE_DOCS=1` opts in; any other non-empty value is a `ConfigError`. The
+OpenAPI schema stays available in production so tooling and contract tests can consume it,
+while the interactive pages are not exposed by default.
 
 ---
 
@@ -466,7 +480,7 @@ in an opt-in CI job.
 |---|---|---|
 | 0 | This document | `docs/` only |
 | 1 | **Implemented.** `/v1/check`, deprecated alias, unified envelopes, OpenAPI completeness, `Cache-Control`, contract tests | `app/main.py`, `app/errors.py`, tests |
-| 2 | CORS, body limit, `X-Request-ID`, security headers, `/ready` | `app/main.py`, `app/config.py`, middleware, tests |
+| 2 | **Implemented.** CORS, body limit, `X-Request-ID`, security headers, `/ready` | `app/main.py`, `app/config.py`, `app/middleware.py`, tests |
 | 3 | Per-IP rate limit, global concurrency semaphore, `Retry-After` | new module, `app/config.py`, tests |
 | 4 | **Not implemented** — authentication is out of scope (D7) | — |
 | 5 | Integration tests, proxy/Uvicorn validation | `tests/`, `docs/`, `compose.test.yaml` |
@@ -482,9 +496,9 @@ previous is reviewed.
 |---|---|---|
 | O1 | Removal date for `/check` | Not set; removal requires a separate decision |
 | O2 | Phase 3 default limits | 60 req/min per IP, burst 10; concurrency limit 8 |
-| O3 | Body-size limit | 8 KiB |
+| O3 | Body-size limit | **Done in Phase 2** — 8 KiB |
 | O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | **Done in Phase 1** — declared for both paths |
-| O5 | CORS origin configuration format | `TLS_CHECKER_CORS_ORIGINS`, comma-separated |
+| O5 | CORS origin configuration format | **Done in Phase 2** — `TLS_CHECKER_CORS_ORIGINS`, comma-separated |
 
 **O6 — deployment requirement, not optional:** `--proxy-headers` with a specific
 `--forwarded-allow-ips` value (§10). Without it, per-IP rate limiting behind the reverse

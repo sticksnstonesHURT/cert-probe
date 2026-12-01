@@ -10,6 +10,7 @@ from typing import Annotated, Any, cast
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.middleware.cors import CORSMiddleware
 
 from app.checker import (
     CERTIFICATE_ERROR_KINDS,
@@ -26,12 +27,16 @@ from app.errors import (
     register_exception_handlers,
 )
 from app.logging import configure_logging
+from app.middleware import BodyLimitMiddleware, RequestContextMiddleware
 from app.netguard import DestinationPolicy
 from app.render import to_response
 from app.schemas import CheckRequest, CheckResponse
 from app.version import APP_VERSION
 
 APP_TITLE = "Cert Probe"
+# The agreed limit (docs/api-v1.md section 12). The only route that accepts a body
+# expects a JSON object containing one hostname, so this is generous.
+MAX_BODY_SIZE_BYTES = 8 * 1024
 logger = logging.getLogger(__name__)
 # Test seam: allows the request-duration test to patch an isolated
 # symbol instead of the shared time.monotonic, which Starlette, AnyIO
@@ -113,14 +118,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             resolved.tls_handshake_timeout_seconds,
             resolved.overall_deadline_seconds,
         )
-        yield
+        # Between startup and shutdown the process can serve inspections. Readiness
+        # reflects only that lifecycle, not DNS or TLS reachability.
+        application.state.ready = True
+        try:
+            yield
+        finally:
+            application.state.ready = False
 
-    api = FastAPI(title=APP_TITLE, version=APP_VERSION, lifespan=lifespan)
+    # Middleware and documentation URLs are fixed at construction time, so the
+    # callable needs settings now. ``create_app()`` without arguments deliberately
+    # does not read the environment (see
+    # tests/test_api.py::test_create_app_does_not_read_environment_until_startup);
+    # the module-level ``app`` below passes the resolved settings in instead.
+    effective = settings if settings is not None else Settings()
+    api = FastAPI(
+        title=APP_TITLE,
+        version=APP_VERSION,
+        lifespan=lifespan,
+        # Interactive docs are off unless explicitly enabled; the OpenAPI schema
+        # stays available because clients and contract tests read it.
+        docs_url="/docs" if effective.enable_docs else None,
+        redoc_url="/redoc" if effective.enable_docs else None,
+    )
     register_exception_handlers(api)
+
+    # Order matters: add_middleware inserts at the front, so the last one added is
+    # outermost. CORS wraps everything (its headers must reach 413s too), then
+    # request correlation, then the body limit.
+    api.add_middleware(BodyLimitMiddleware, max_body_size=MAX_BODY_SIZE_BYTES)
+    api.add_middleware(RequestContextMiddleware)
+    if effective.cors_origins:
+        api.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(effective.cors_origins),
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Content-Type", "X-Request-ID"],
+            expose_headers=["X-Request-ID"],
+            # No cookies or credentials are used by this API.
+            allow_credentials=False,
+            max_age=600,
+        )
 
     @api.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @api.get("/ready")
+    def ready(request: Request, response: Response) -> dict[str, str]:
+        """Readiness probe: started and not draining.
+
+        Deliberately not the error envelope: probes are judged on their status code,
+        as documented in docs/api-v1.md section 3.
+        """
+        if getattr(request.app.state, "ready", False):
+            return {"status": "ready"}
+        response.status_code = 503
+        return {"status": "draining"}
 
     @api.post(
         "/v1/check",
@@ -164,8 +218,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # resolved IP addresses, request body, client address and certificate
         # subject/issuer so operational logs stay machine-readable.
         logger.info(
-            "check hostname=%s outcome=%s verified=%s status=%s duration_ms=%s "
-            "address_count=%s dns_duration_ms=%s method=%s path=%s",
+            "check request_id=%s hostname=%s outcome=%s verified=%s status=%s "
+            "duration_ms=%s address_count=%s dns_duration_ms=%s method=%s path=%s",
+            getattr(request.state, "request_id", "-"),
             result.hostname,
             outcome,
             result.verified,
@@ -189,4 +244,4 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return api
 
 
-app = create_app()
+app = create_app(get_settings())
