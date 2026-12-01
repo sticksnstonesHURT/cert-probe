@@ -11,6 +11,17 @@ Environment variables (seconds, plain decimal numbers; empty means unset):
     TLS_CHECKER_TLS_HANDSHAKE_TIMEOUT  default 5.0
     TLS_CHECKER_OVERALL_DEADLINE       default 10.0
 
+Abuse controls (positive integers; upper bounds reject typo'd values):
+
+    TLS_CHECKER_RATE_LIMIT_PER_MINUTE       default 60
+    TLS_CHECKER_RATE_LIMIT_BURST            default 10
+    TLS_CHECKER_MAX_CONCURRENT_INSPECTIONS  default 8
+
+Browser and documentation settings:
+
+    TLS_CHECKER_CORS_ORIGINS     comma-separated origin allowlist; unset disables CORS
+    TLS_CHECKER_ENABLE_DOCS      "1" enables /docs and /redoc
+
 Test-fixture variables (all optional; enabling any requires the trio):
 
     TLS_CHECKER_TEST_MODE              "1" enables; anything else is an error
@@ -46,6 +57,17 @@ DEFAULT_OVERALL_DEADLINE_SECONDS = 10.0
 # Per-request wall-clock budget cap. Without it, a typo in
 # TLS_CHECKER_OVERALL_DEADLINE could occupy a worker thread for a very long time.
 MAX_OVERALL_DEADLINE_SECONDS = 30.0
+
+DEFAULT_RATE_LIMIT_PER_MINUTE = 60
+DEFAULT_RATE_LIMIT_BURST = 10
+DEFAULT_MAX_CONCURRENT_INSPECTIONS = 8
+
+# Defensive upper bounds, in the same spirit as MAX_OVERALL_DEADLINE_SECONDS: a
+# typo with an extra zero should fail at startup rather than silently configure an
+# effectively unlimited abuse control.
+MAX_RATE_LIMIT_PER_MINUTE = 100_000
+MAX_RATE_LIMIT_BURST = 10_000
+MAX_ALLOWED_CONCURRENT_INSPECTIONS = 1_000
 
 # Permitted ranges for TLS_CHECKER_FIXTURE_IP. Deliberately RFC1918 only;
 # loopback, link-local, CGNAT, TEST-NET, ULA and public IPs are all rejected.
@@ -89,6 +111,19 @@ def _read_str_opt(env: Mapping[str, str], name: str) -> str | None:
     if raw is None or not raw.strip():
         return None
     return raw.strip()
+
+
+def _read_positive_int(env: Mapping[str, str], name: str, default: int, maximum: int) -> int:
+    raw = env.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a positive integer, got {raw!r}") from exc
+    if not 1 <= value <= maximum:
+        raise ConfigError(f"{name} must be between 1 and {maximum}, got {value}")
+    return value
 
 
 def _read_origins(env: Mapping[str, str], name: str) -> tuple[str, ...]:
@@ -195,6 +230,9 @@ class Settings:
     additional_ca_file: str | None = None
     cors_origins: tuple[str, ...] = ()
     enable_docs: bool = False
+    rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE
+    rate_limit_burst: int = DEFAULT_RATE_LIMIT_BURST
+    max_concurrent_inspections: int = DEFAULT_MAX_CONCURRENT_INSPECTIONS
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -223,6 +261,23 @@ class Settings:
                 f"overall_deadline_seconds must not exceed {MAX_OVERALL_DEADLINE_SECONDS}s; "
                 f"got {self.overall_deadline_seconds}s"
             )
+
+        # --- abuse controls ---
+        # Validated here as well as in from_env so direct construction (tests, the CLI)
+        # is held to the same rules.
+        for name, value, maximum in (
+            ("rate_limit_per_minute", self.rate_limit_per_minute, MAX_RATE_LIMIT_PER_MINUTE),
+            ("rate_limit_burst", self.rate_limit_burst, MAX_RATE_LIMIT_BURST),
+            (
+                "max_concurrent_inspections",
+                self.max_concurrent_inspections,
+                MAX_ALLOWED_CONCURRENT_INSPECTIONS,
+            ),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ConfigError(f"{name} must be an integer, got {value!r}")
+            if not 1 <= value <= maximum:
+                raise ConfigError(f"{name} must be between 1 and {maximum}, got {value}")
 
         # --- CORS allowlist ---
         # Normalise a trailing slash so ordering of the configured value does not
@@ -294,6 +349,24 @@ class Settings:
             additional_ca_file=_read_str_opt(env, f"{ENV_PREFIX}ADDITIONAL_CA_FILE"),
             cors_origins=_read_origins(env, f"{ENV_PREFIX}CORS_ORIGINS"),
             enable_docs=_read_bool_flag(env, f"{ENV_PREFIX}ENABLE_DOCS"),
+            rate_limit_per_minute=_read_positive_int(
+                env,
+                f"{ENV_PREFIX}RATE_LIMIT_PER_MINUTE",
+                DEFAULT_RATE_LIMIT_PER_MINUTE,
+                MAX_RATE_LIMIT_PER_MINUTE,
+            ),
+            rate_limit_burst=_read_positive_int(
+                env,
+                f"{ENV_PREFIX}RATE_LIMIT_BURST",
+                DEFAULT_RATE_LIMIT_BURST,
+                MAX_RATE_LIMIT_BURST,
+            ),
+            max_concurrent_inspections=_read_positive_int(
+                env,
+                f"{ENV_PREFIX}MAX_CONCURRENT_INSPECTIONS",
+                DEFAULT_MAX_CONCURRENT_INSPECTIONS,
+                MAX_ALLOWED_CONCURRENT_INSPECTIONS,
+            ),
         )
 
 

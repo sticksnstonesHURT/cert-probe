@@ -1,8 +1,7 @@
 # API v1 contract
 
-**Status: Phase 0 approved; Phases 1–2 implemented.** Phases 3 and 5 remain specifications:
-where a section says "planned" or gives a future phase, it is not yet true of the running
-service.
+**Status: Phase 0 approved; Phases 1–3 implemented.** Phase 5 remains a specification: where a
+section says "planned" or gives a future phase, it is not yet true of the running service.
 
 Contract version: **v1** · Written against application version `0.3.1`.
 
@@ -305,7 +304,7 @@ decides which of two models to parse.**
 | `405` | `method_not_allowed` | envelope | no | |
 | `413` | `payload_too_large` | envelope | no | Phase 2 |
 | `422` | `validation_error` | envelope | no | `details` populated |
-| `429` | `rate_limited` | envelope | yes | `Retry-After` present (Phase 3) |
+| `429` | `rate_limited` | envelope | yes | `Retry-After` present |
 | `500` | `unknown_error` / `internal_error` | envelope | maybe | Message never leaks internals |
 | `502` | `dns_failure` / `connection_failure` | envelope | yes | Upstream problem |
 | `503` | `dns_capacity_exceeded` / `capacity_exceeded` | envelope | yes | `Retry-After` present |
@@ -338,42 +337,78 @@ requires its own decision.
 
 ## 9. Concurrency, timeouts and capacity semantics
 
-Unchanged by this milestone (§16): each inspection runs under a monotonic overall deadline
-(default 10 s, hard maximum 30 s) with per-phase budgets for DNS, TCP connect and TLS
-handshake. No phase can overrun the total.
+Each inspection runs under a monotonic overall deadline (default 10 s, hard maximum 30 s)
+with per-phase budgets for DNS, TCP connect and TLS handshake. No phase can overrun the
+total.
 
-Two independent capacity limits exist once Phase 3 lands:
+Two independent capacity limits exist, both implemented:
 
 | Limit | Kind | Status | Behaviour |
 |---|---|---|---|
-| DNS subsystem saturation (per process, existing) | `dns_capacity_exceeded` | 503 | Fails fast; already implemented |
-| Concurrent inspections (new semaphore) | `capacity_exceeded` | 503 | Fails fast, never queues |
+| DNS subsystem saturation (per process) | `dns_capacity_exceeded` | 503 | Fails fast |
+| Concurrent inspections | `capacity_exceeded` | 503 | Fails fast, never queues |
 
 Both return `Retry-After`. **No request is queued** in either case: the service refuses
 work rather than accumulating latency, so a frontend always gets an answer it can act on.
 
+The concurrency limit (default 8) is enforced by `ConcurrencyGuard` in `app/abuse.py`, held
+for the whole request through a FastAPI dependency and released in a `finally` — including
+when the inspection raises. Consequences worth knowing:
+
+- A slot is held until the response has been sent, not just until the handshake finishes.
+  That is deliberate: what is being limited is in-flight requests.
+- The guard is a plain counter with no lock. It coordinates **only within one event loop in
+  one process** and is not a cross-process guarantee; see §10.
+
 ---
 
-## 10. Rate limiting (Phase 3)
+## 10. Rate limiting (Phase 3 — implemented)
 
-- **Identity:** client IP (D8). Every request from one IP draws on one bucket.
-- **Mechanism:** token bucket held in process memory: a bounded number of tracked IPs with
-  least-recently-used eviction, so memory cannot grow without bound.
-- **Response:** `429` with `error.kind = "rate_limited"` and `Retry-After: <seconds>`.
-- **Exempt:** `/health` and `/ready`, so probes never trip the limiter.
-- **Order:** CORS → body limit → rate limit → concurrency → inspection.
+- **Identity:** client IP (D8). Every request from one IP draws on one token bucket.
+  The address is `request.client.host` as reported by the ASGI server. The application
+  **never parses `X-Forwarded-For` itself**: uvicorn's proxy-header middleware rewrites the
+  peer address from that header only when the immediate peer is a trusted proxy, so reading
+  the scope inherits that decision instead of letting a client forge its identity.
+- **Mechanism:** in-process token bucket per client, refilling at
+  `TLS_CHECKER_RATE_LIMIT_PER_MINUTE / 60` tokens per second up to
+  `TLS_CHECKER_RATE_LIMIT_BURST`. Defaults: 60/minute sustained, burst 10.
+- **Bounded memory:** at most `MAX_TRACKED_CLIENTS` (10,000) buckets, evicted
+  least-recently-used first. This is a fixed constant, not a setting, so no configuration
+  can defeat the bound.
+- **Response:** `429` with `error.kind = "rate_limited"` and `Retry-After: <seconds>`
+  (whole seconds, rounded up, minimum 1).
+- **Applies to:** `/v1/check` and the deprecated `/check` alias — they are the same handler
+  and the same work. **Exempt:** `/health`, `/ready`, `/openapi.json`, `/docs` and CORS
+  preflight, which never reach the dependency.
+- **Order:** CORS → body limit → rate limit → concurrency → inspection. A `413` therefore
+  costs no token, while a `422` does, because dependencies are solved before the body is
+  validated.
 
-Documented limitations, accepted for this deployment (§1): counters reset on restart;
-limits are per-process; users sharing one NAT address share one bucket.
+### Assumptions this implementation relies on
 
-**Proxy requirement.** Behind a reverse proxy the TCP peer is the proxy, so the real client
-IP is only visible via `X-Forwarded-For`. The application must run with
-`--proxy-headers --forwarded-allow-ips=<proxy address>` — a specific address, **never**
-`*`, because a wildcard lets any client forge its identity and defeat the limiter
-entirely. This is a security-relevant deployment requirement, not a tuning detail.
+`ConcurrencyGuard` and `TokenBucketLimiter` coordinate **only within one event loop in one
+process**:
 
-Proposed defaults, pending approval in Phase 3: 60 requests/minute sustained with a burst
-of 10 per IP; `Retry-After` computed from the refill rate.
+- The guard's `try_acquire()` and `release()` must stay synchronous, with **no `await`
+  between checking and incrementing** the counter. That absence of suspension points is what
+  makes each call atomic; there is no lock.
+- Multiple worker processes would each hold independent counters, so the effective limits
+  would multiply by the worker count. This deployment runs one Uvicorn worker.
+- If multiple workers are introduced, or anything asynchronous is added inside the critical
+  section, both classes must be revisited.
+
+### Documented limitations
+
+1. **Per-process.** Counters reset on restart and are not shared between processes.
+2. **Proxy misconfiguration.** If the reverse proxy is not listed in
+   `--forwarded-allow-ips`, every request appears to come from the proxy, so per-IP limiting
+   degrades to a single global bucket. That over-limits rather than under-limits — it fails
+   safe — but it is wrong, and the `--proxy-headers --forwarded-allow-ips=<proxy address>`
+   requirement (a specific address, **never** `*`) becomes load-bearing.
+3. **Shared addresses.** Users behind one NAT/CGNAT address share one bucket.
+4. **Eviction.** A client cycling more than 10,000 distinct addresses can reset its own
+   bucket, though addresses are not forgeable without bypassing the trusted-proxy check.
+5. `Retry-After` is whole seconds; there is no jitter or per-endpoint differentiation.
 
 ---
 
@@ -481,7 +516,7 @@ in an opt-in CI job.
 | 0 | This document | `docs/` only |
 | 1 | **Implemented.** `/v1/check`, deprecated alias, unified envelopes, OpenAPI completeness, `Cache-Control`, contract tests | `app/main.py`, `app/errors.py`, tests |
 | 2 | **Implemented.** CORS, body limit, `X-Request-ID`, security headers, `/ready` | `app/main.py`, `app/config.py`, `app/middleware.py`, tests |
-| 3 | Per-IP rate limit, global concurrency semaphore, `Retry-After` | new module, `app/config.py`, tests |
+| 3 | **Implemented.** Per-IP rate limit, concurrency guard, `Retry-After` | `app/abuse.py`, `app/config.py`, `app/main.py`, `app/errors.py`, tests |
 | 4 | **Not implemented** — authentication is out of scope (D7) | — |
 | 5 | Integration tests, proxy/Uvicorn validation | `tests/`, `docs/`, `compose.test.yaml` |
 
@@ -495,7 +530,7 @@ previous is reviewed.
 | # | Question | Proposal |
 |---|---|---|
 | O1 | Removal date for `/check` | Not set; removal requires a separate decision |
-| O2 | Phase 3 default limits | 60 req/min per IP, burst 10; concurrency limit 8 |
+| O2 | Phase 3 default limits | **Done in Phase 3** — 60/min, burst 10, concurrency 8 |
 | O3 | Body-size limit | **Done in Phase 2** — 8 KiB |
 | O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | **Done in Phase 1** — declared for both paths |
 | O5 | CORS origin configuration format | **Done in Phase 2** — `TLS_CHECKER_CORS_ORIGINS`, comma-separated |

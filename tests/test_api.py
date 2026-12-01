@@ -306,7 +306,7 @@ def test_openapi_documents_the_envelope_for_every_failure_status(
         responses = spec["paths"][path]["post"]["responses"]
         success = responses["200"]["content"]["application/json"]["schema"]
         assert success["$ref"].endswith("/CheckResponse")
-        for status in ("403", "404", "405", "422", "500", "502", "503", "504"):
+        for status in ("403", "404", "405", "422", "429", "500", "502", "503", "504"):
             ref = responses[status]["content"]["application/json"]["schema"]["$ref"]
             assert ref.endswith("/ErrorEnvelope"), f"{path} {status} documents {ref}"
 

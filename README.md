@@ -322,10 +322,15 @@ Invalid configuration aborts the process rather than falling back to a default.
 | `TLS_CHECKER_TLS_HANDSHAKE_TIMEOUT` | `5.0` | TLS handshake budget, seconds |
 | `TLS_CHECKER_OVERALL_DEADLINE` | `10.0` | Whole-request budget, seconds; must be at least the largest phase timeout and at most `30.0` |
 | `TLS_CHECKER_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
+| `TLS_CHECKER_RATE_LIMIT_PER_MINUTE` | `60` | Sustained inspection requests per client IP per minute; integer `1`–`100000` |
+| `TLS_CHECKER_RATE_LIMIT_BURST` | `10` | Short-term burst allowance per client IP; integer `1`–`10000` |
+| `TLS_CHECKER_MAX_CONCURRENT_INSPECTIONS` | `8` | Inspections allowed in flight at once; integer `1`–`1000`. Excess requests are refused with `503`, not queued |
 | `TLS_CHECKER_CORS_ORIGINS` | unset | Comma-separated origin allowlist for the browser frontend, for example `https://app.example.com`. Unset disables CORS. Wildcards and non-origin values are rejected at startup |
 | `TLS_CHECKER_ENABLE_DOCS` | unset | `1` enables `/docs` and `/redoc`. `/openapi.json` is always available |
 
 Each phase timeout is applied as `min(phase_timeout, time remaining)`, so the overall deadline always wins. An empty variable is treated as unset.
+
+The three abuse-control values are positive integers with upper bounds: a value like `600` instead of `60` is rejected at startup rather than silently configuring the service differently from what was intended.
 
 Test-only variables are documented in [Local TLS fixture](#local-tls-fixture). They are rejected unless test mode is explicitly enabled.
 
@@ -648,12 +653,12 @@ They describe where this deployment saturates and how it fails; they are not a s
 
 **Functional limits**
 
-- Authentication and authorisation are not implemented; the service is loopback-only.
-- No rate limiting. It was evaluated and deliberately not added, because the measurements showed no stability problem; fairness under multiple clients remains untested.
-- No metrics endpoint, tracing or request identifiers.
+- Authentication and authorisation are out of scope by product decision: there are no accounts, API keys or tokens. The intended deployment is one VPS with a reverse proxy terminating TLS, so the API is publicly reachable; what stands in front of it is that proxy plus the rate limiting and concurrency limits described here, not authentication.
+- Rate limiting and the inspection concurrency limit are held in process memory: counters reset on restart and are not shared between processes, so a second Uvicorn worker would multiply the effective limits. Clients behind one NAT address share a bucket, and if the reverse proxy is not listed in `--forwarded-allow-ips` every request appears to come from the proxy, which degrades per-IP limiting to a single global bucket.
+- No metrics endpoint or tracing. A request identifier is assigned and logged per request, but nothing aggregates it.
 - The SSL context is rebuilt per request; safe caching would need a key that still allows fixture certificate swaps to take effect.
 - Certificate metadata from the unverified fallback is informational only and can be influenced by a man-in-the-middle.
-- An explicit application-level request-body size limit is not currently configured.
+- Request bodies are capped at 8 KiB and a larger body is rejected with `413` rather than streamed or truncated; there is no other application-level payload control.
 - No automated integration tests for the fixture scenarios.
 - The fixture container runs as root without resource limits, as described above.
 - The CLI relies on the host's system trust store and offers no flag for a custom CA bundle, so private CAs are not supported by the binary.

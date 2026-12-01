@@ -8,10 +8,16 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, cast
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
+from app.abuse import (
+    CONCURRENCY_RETRY_AFTER_SECONDS,
+    UNKNOWN_CLIENT,
+    ConcurrencyGuard,
+    TokenBucketLimiter,
+)
 from app.checker import (
     CERTIFICATE_ERROR_KINDS,
     DEFAULT_TLS_PORT,
@@ -21,6 +27,8 @@ from app.checker import (
 )
 from app.config import Settings, get_settings
 from app.errors import (
+    CAPACITY_EXCEEDED_MESSAGE,
+    RATE_LIMITED_MESSAGE,
     ApiErrorKind,
     ErrorEnvelope,
     envelope_response,
@@ -71,6 +79,10 @@ _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {"model": ErrorEnvelope, "description": "No such route."},
     405: {"model": ErrorEnvelope, "description": "HTTP method not allowed on this route."},
     422: {"model": ErrorEnvelope, "description": "Request body or hostname is invalid."},
+    429: {
+        "model": ErrorEnvelope,
+        "description": "Per-client rate limit exceeded; see Retry-After.",
+    },
     500: {
         "model": ErrorEnvelope,
         "description": "Inspection could not be completed, or an unexpected error occurred.",
@@ -102,6 +114,49 @@ def _api_error_kind(kind: ErrorKind) -> ApiErrorKind:
     reach here; tests/test_errors.py pins the partition this relies on.
     """
     return cast(ApiErrorKind, kind)
+
+
+def _client_key(request: Request) -> str:
+    """Identity used for rate limiting: the peer address as reported by the ASGI server.
+
+    ``X-Forwarded-For`` is deliberately not parsed here. uvicorn's proxy-header
+    middleware rewrites ``scope["client"]`` from that header only when the immediate
+    peer is a trusted proxy (``--forwarded-allow-ips``), so reading the scope inherits
+    that decision instead of letting a client forge its identity.
+    """
+    return request.client.host if request.client is not None else UNKNOWN_CLIENT
+
+
+async def _rate_limit(request: Request) -> None:
+    """Reject a request when its client has spent its token bucket."""
+    limiter: TokenBucketLimiter = request.app.state.rate_limiter
+    verdict = limiter.check(_client_key(request))
+    if not verdict.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=RATE_LIMITED_MESSAGE,
+            headers={"Retry-After": str(verdict.retry_after)},
+        )
+
+
+async def _inspection_slot(request: Request) -> AsyncIterator[None]:
+    """Hold one inspection slot for the duration of the request, or refuse it.
+
+    The refusal is raised *before* the ``try`` so a rejected request can never reach
+    ``release()``; the ``finally`` covers a handler that raises as well as one that
+    returns.
+    """
+    guard: ConcurrencyGuard = request.app.state.concurrency
+    if not guard.try_acquire():
+        raise HTTPException(
+            status_code=503,
+            detail=CAPACITY_EXCEEDED_MESSAGE,
+            headers={"Retry-After": str(CONCURRENCY_RETRY_AFTER_SECONDS)},
+        )
+    try:
+        yield
+    finally:
+        guard.release()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -142,6 +197,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url="/redoc" if effective.enable_docs else None,
     )
     register_exception_handlers(api)
+
+    # Abuse controls live on the instance, not in module state, so separate app
+    # instances (tests, restarts) start from zero and cannot share counters.
+    api.state.rate_limiter = TokenBucketLimiter(
+        per_minute=effective.rate_limit_per_minute,
+        burst=effective.rate_limit_burst,
+    )
+    api.state.concurrency = ConcurrencyGuard(effective.max_concurrent_inspections)
 
     # Order matters: add_middleware inserts at the front, so the last one added is
     # outermost. CORS wraps everything (its headers must reach 413s too), then
@@ -198,6 +261,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response: Response,
         request: Request,
         resolved_settings: Annotated[Settings, Depends(_settings_from_app)],
+        _rate_limited: Annotated[None, Depends(_rate_limit)],
+        _slot: Annotated[None, Depends(_inspection_slot)],
     ) -> CheckResponse | JSONResponse:
         started = _clock()
         # Port and policy are pinned here rather than left to the engine

@@ -15,10 +15,13 @@ API-layer kinds:
     request validation (422)      -> kind="validation_error"
     routing             (404)     -> kind="not_found"
     routing             (405)     -> kind="method_not_allowed"
+    rate limited        (429)     -> kind="rate_limited"
+    capacity exhausted  (503)     -> kind="capacity_exceeded"
     other HTTPException           -> kind="http_error"
     unhandled exception (500)     -> kind="internal_error"
-    reserved, not yet emitted     -> "payload_too_large", "rate_limited",
-                                     "capacity_exceeded"
+
+``payload_too_large`` (413) is produced by the body-limit middleware, which answers
+before routing; every other kind passes through here.
 
 Validation failures carry per-field detail; every other kind has
 ``details = null``. The unhandled-exception message is generic in the response
@@ -76,6 +79,8 @@ VALIDATION_ERROR_MESSAGE = "request body is invalid"
 NOT_FOUND_MESSAGE = "resource not found"
 METHOD_NOT_ALLOWED_MESSAGE = "method not allowed"
 GENERIC_HTTP_ERROR_MESSAGE = "request failed"
+RATE_LIMITED_MESSAGE = "too many requests"
+CAPACITY_EXCEEDED_MESSAGE = "inspection capacity exhausted; retry shortly"
 
 # Pydantic prefixes custom validator messages with "Value error, ".
 _PYDANTIC_VALUE_PREFIX = "Value error, "
@@ -167,6 +172,23 @@ async def _handle_http_exception(request: Request, exc: StarletteHTTPException) 
             status_code=405,
             kind="method_not_allowed",
             message=METHOD_NOT_ALLOWED_MESSAGE,
+            headers=headers,
+        )
+    if exc.status_code == 429:
+        # Raised by the rate-limit dependency; Retry-After rides along in headers.
+        return envelope_response(
+            status_code=429,
+            kind="rate_limited",
+            message=RATE_LIMITED_MESSAGE,
+            headers=headers,
+        )
+    if exc.status_code == 503:
+        # Raised by the concurrency guard. The engine's own 503
+        # (dns_capacity_exceeded) is built in app.main, not here.
+        return envelope_response(
+            status_code=503,
+            kind="capacity_exceeded",
+            message=CAPACITY_EXCEEDED_MESSAGE,
             headers=headers,
         )
     detail = exc.detail if isinstance(exc.detail, str) and exc.detail else None

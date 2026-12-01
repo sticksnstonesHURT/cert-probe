@@ -368,3 +368,63 @@ def test_malformed_cors_hostname_is_rejected(origin: str) -> None:
 )
 def test_valid_cors_hosts_are_accepted(origin: str) -> None:
     assert Settings(cors_origins=(origin,)).cors_origins == (origin,)
+
+
+# --- abuse controls ---
+
+
+def test_abuse_control_defaults() -> None:
+    settings = Settings.from_env({})
+
+    assert settings.rate_limit_per_minute == 60
+    assert settings.rate_limit_burst == 10
+    assert settings.max_concurrent_inspections == 8
+
+
+def test_abuse_controls_are_parsed_from_the_environment() -> None:
+    env = {
+        f"{ENV_PREFIX}RATE_LIMIT_PER_MINUTE": "120",
+        f"{ENV_PREFIX}RATE_LIMIT_BURST": "5",
+        f"{ENV_PREFIX}MAX_CONCURRENT_INSPECTIONS": "2",
+    }
+
+    settings = Settings.from_env(env)
+
+    assert settings.rate_limit_per_minute == 120
+    assert settings.rate_limit_burst == 5
+    assert settings.max_concurrent_inspections == 2
+
+
+@pytest.mark.parametrize(
+    ("variable", "raw"),
+    [
+        ("RATE_LIMIT_PER_MINUTE", "0"),
+        ("RATE_LIMIT_PER_MINUTE", "-1"),
+        ("RATE_LIMIT_PER_MINUTE", "60.5"),
+        ("RATE_LIMIT_PER_MINUTE", "many"),
+        ("RATE_LIMIT_PER_MINUTE", "100001"),  # above the defensive cap
+        ("RATE_LIMIT_BURST", "0"),
+        ("RATE_LIMIT_BURST", "10001"),
+        ("MAX_CONCURRENT_INSPECTIONS", "0"),
+        ("MAX_CONCURRENT_INSPECTIONS", "1001"),
+        ("MAX_CONCURRENT_INSPECTIONS", "1.5"),
+    ],
+)
+def test_invalid_abuse_control_values_are_rejected(variable: str, raw: str) -> None:
+    with pytest.raises(ConfigError, match=variable):
+        Settings.from_env({f"{ENV_PREFIX}{variable}": raw})
+
+
+def test_rate_limit_per_minute_is_validated_on_direct_construction() -> None:
+    with pytest.raises(ConfigError, match="rate_limit_per_minute"):
+        Settings(rate_limit_per_minute=0)
+
+
+def test_rate_limit_burst_is_validated_on_direct_construction() -> None:
+    with pytest.raises(ConfigError, match="rate_limit_burst"):
+        Settings(rate_limit_burst=-5)
+
+
+def test_max_concurrent_inspections_is_validated_on_direct_construction() -> None:
+    with pytest.raises(ConfigError, match="max_concurrent_inspections"):
+        Settings(max_concurrent_inspections=0)
