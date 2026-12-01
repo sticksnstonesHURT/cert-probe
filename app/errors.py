@@ -116,7 +116,8 @@ def _strip_pydantic_value_prefix(message: str) -> str:
 
 
 # Certificate state is time-sensitive, so nothing served by the inspection
-# routes may be cached by a proxy or a browser.
+# routes may be cached by a proxy or a browser. This is merged last so a caller
+# cannot accidentally override it.
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -134,7 +135,7 @@ def envelope_response(
     return JSONResponse(
         status_code=status_code,
         content=payload,
-        headers={**_NO_STORE, **(headers or {})},
+        headers={**(headers or {}), **_NO_STORE},
     )
 
 

@@ -263,11 +263,9 @@ def test_legacy_alias_matches_the_canonical_path(client: TestClient) -> None:
 
     assert canonical.status_code == legacy.status_code == 200
     assert canonical.json() == legacy.json()
-    assert "deprecation" not in canonical.headers
-    assert legacy.headers["deprecation"] == "true"
 
 
-def test_legacy_alias_signals_deprecation_on_failures_too(client: TestClient) -> None:
+def test_legacy_alias_uses_the_error_envelope_on_failure(client: TestClient) -> None:
     fake = CheckResult(
         hostname="localhost",
         error=CheckError(kind="blocked_destination", message="loopback"),
@@ -276,7 +274,6 @@ def test_legacy_alias_signals_deprecation_on_failures_too(client: TestClient) ->
         response = client.post("/check", json={"hostname": "localhost"})
 
     assert response.status_code == 403
-    assert response.headers["deprecation"] == "true"
     assert set(response.json()) == {"error"}
 
 
@@ -309,7 +306,7 @@ def test_openapi_documents_the_envelope_for_every_failure_status(
         responses = spec["paths"][path]["post"]["responses"]
         success = responses["200"]["content"]["application/json"]["schema"]
         assert success["$ref"].endswith("/CheckResponse")
-        for status in ("403", "422", "500", "502", "503", "504"):
+        for status in ("403", "404", "405", "422", "500", "502", "503", "504"):
             ref = responses[status]["content"]["application/json"]["schema"]["$ref"]
             assert ref.endswith("/ErrorEnvelope"), f"{path} {status} documents {ref}"
 

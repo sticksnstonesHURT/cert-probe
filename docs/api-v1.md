@@ -319,17 +319,17 @@ A finding is never retried; a `502`/`503`/`504` may be.
 request model, same response bodies, same status codes. It exists so nothing breaks while
 the frontend is written against `/v1/check`.
 
-Planned behaviour (Phase 1):
+Implemented in Phase 1:
 
-- Responses carry `Deprecation: true`.
-- No `Sunset` header yet: the removal date is undecided (item O1).
-- The OpenAPI operation is marked `deprecated: true` with a description pointing at
-  `/v1/check`.
+- - Deprecation is expressed in the OpenAPI document only: the operation is marked
+  `deprecated: true` with a description pointing at `/v1/check`. No `Deprecation`
+  response header is sent. No `Sunset` header is sent because the removal date is
+  undecided (item O1).
+
 - Both paths share one implementation; the alias is a route registration, not a second
   handler, so they cannot drift.
 
-Removal: not before the frontend has migrated and not before the `Sunset` date. The date is
-**TBD** and will be set when Phase 1 lands. Removing the alias is a breaking change and
+Removal: not before the frontend has migrated. Removing the alias is a breaking change and
 requires its own decision.
 
 ---
@@ -480,7 +480,7 @@ previous is reviewed.
 
 | # | Question | Proposal |
 |---|---|---|
-| O1 | `Sunset` date for `/check` | Set when Phase 1 lands; removal requires a separate decision |
+| O1 | Removal date for `/check` | Not set; removal requires a separate decision |
 | O2 | Phase 3 default limits | 60 req/min per IP, burst 10; concurrency limit 8 |
 | O3 | Body-size limit | 8 KiB |
 | O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | **Done in Phase 1** — declared for both paths |

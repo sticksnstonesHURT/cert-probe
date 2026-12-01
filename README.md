@@ -99,7 +99,7 @@ This is a liveness answer only: it does not resolve DNS, open a connection or to
 ### `POST /v1/check`
 
 Canonical inspection endpoint. `POST /check` remains as a deprecated alias with identical
-behaviour; it carries `Deprecation: true` and is marked deprecated in the OpenAPI document.
+behaviour, marked deprecated in the OpenAPI document.
 
 Request body:
 

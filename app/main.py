@@ -32,7 +32,6 @@ from app.schemas import CheckRequest, CheckResponse
 from app.version import APP_VERSION
 
 APP_TITLE = "Cert Probe"
-LEGACY_CHECK_PATH = "/check"
 logger = logging.getLogger(__name__)
 # Test seam: allows the request-duration test to patch an isolated
 # symbol instead of the shared time.monotonic, which Starlette, AnyIO
@@ -64,6 +63,8 @@ def _settings_from_app(request: Request) -> Settings:
 # generated clients able to describe a failure at all.
 _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     403: {"model": ErrorEnvelope, "description": "Destination rejected by the SSRF policy."},
+    404: {"model": ErrorEnvelope, "description": "No such route."},
+    405: {"model": ErrorEnvelope, "description": "HTTP method not allowed on this route."},
     422: {"model": ErrorEnvelope, "description": "Request body or hostname is invalid."},
     500: {
         "model": ErrorEnvelope,
@@ -96,15 +97,6 @@ def _api_error_kind(kind: ErrorKind) -> ApiErrorKind:
     reach here; tests/test_errors.py pins the partition this relies on.
     """
     return cast(ApiErrorKind, kind)
-
-
-def _deprecation_headers(request: Request) -> dict[str, str]:
-    """Signal the deprecated alias; the canonical /v1/check sends nothing.
-
-    No ``Sunset`` header yet: the removal date is still undecided
-    (docs/api-v1.md, item O1).
-    """
-    return {"Deprecation": "true"} if request.url.path == LEGACY_CHECK_PATH else {}
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -184,17 +176,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.method,
             request.url.path,
         )
-        deprecation = _deprecation_headers(request)
         if status_code != 200 and result.error is not None:
             return envelope_response(
                 status_code,
                 _api_error_kind(result.error.kind),
                 result.error.message,
-                headers=deprecation,
             )
         # Findings and verified answers both land here: the body is CheckResponse.
         response.headers["Cache-Control"] = "no-store"
-        response.headers.update(deprecation)
         return to_response(result)
 
     return api
