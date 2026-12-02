@@ -22,8 +22,22 @@ COMPOSE ?= docker compose
 SERVICE := cert-probe
 IMAGE   := cert-probe:dev
 
+# Integration stack (docs/integration-testing.md). A distinct project name keeps its
+# networks and volumes separate from a development stack, but compose.yaml pins
+# `container_name: cert-probe`, so the container name is shared and cannot be
+# isolated this way. The target refuses to run when that name already exists.
+IT_PROJECT := cert-probe-it
+IT_FILES   := -f compose.yaml -f compose.test.yaml -f compose.proxy-test.yaml \
+              -f compose.trusted-proxy.yaml
+IT_COMPOSE := $(COMPOSE) -p $(IT_PROJECT) $(IT_FILES)
+IT_API_URL   ?= http://127.0.0.1:8000
+IT_PROXY_URL ?= http://127.0.0.1:8080
+# CI builds the image from the shared GHA cache and sets this to skip a second build.
+IT_IMAGE_PREPARED ?=
+
 .PHONY: help check format test build rebuild up down restart ps logs shell \
-        stats inspect smoke smoke-full verify clean nuke
+        stats inspect smoke smoke-full verify integration integration-down \
+        clean nuke
 
 # ---------------------------------------------------------------------------
 # Help
@@ -58,6 +72,10 @@ help:
 >@echo "  make smoke        Deterministic endpoint checks (health, SSRF, 422)"
 >@echo "  make smoke-full   smoke + one external host (informational, never fails)"
 >@echo "  make verify       Full gate: check + build + up + smoke + down"
+>@echo ""
+>@echo "Integration:"
+>@echo "  make integration      Start the test stack and run TLS, contract and proxy tests"
+>@echo "  make integration-down Tear down the integration stack"
 >@echo ""
 >@echo "Cleanup:"
 >@echo "  make clean        Remove container, network, compose image"
@@ -197,6 +215,40 @@ verify:
 >@if [ "$$KEEP" = "1" ]; then echo ">>> KEEP=1 — leaving container running"; else $(MAKE) --no-print-directory down; fi
 >@echo ""
 >@echo ">>> verify: PASS"
+
+# ---------------------------------------------------------------------------
+# Integration tests (docs/integration-testing.md)
+# ---------------------------------------------------------------------------
+
+integration:
+>@echo ">>> integration: preflight"
+>@if docker ps -a --format '{{.Names}}' | grep -qx '$(SERVICE)'; then \
+>  echo "ABORT: a container named '$(SERVICE)' already exists." >&2; \
+>  echo "       compose.yaml pins container_name: $(SERVICE), so a -p project name" >&2; \
+>  echo "       cannot isolate it. Stop that container first: make down" >&2; \
+>  exit 1; \
+>fi
+>@if [ ! -f tests/fixture/certs/ca.crt ]; then \
+>  echo ">>> integration: generating fixture certificates"; \
+>  bash tests/fixture/generate.sh || { echo "integration: certificate generation failed" >&2; exit 1; }; \
+>fi
+>@echo ">>> integration: image"
+>@if [ "$(IT_IMAGE_PREPARED)" = "1" ]; then \
+>  echo "    using the prepared image ($(IMAGE))"; \
+>else \
+>  $(COMPOSE) build || { echo "integration: image build failed" >&2; exit 1; }; \
+>fi
+>@echo ">>> integration: starting stack"
+>@trap '$(IT_COMPOSE) down -v --remove-orphans >/dev/null 2>&1 || true' EXIT; \
+>  $(IT_COMPOSE) up -d --wait --wait-timeout 180 \
+>    || { echo ">>> integration: stack failed to start; logs follow" >&2; $(IT_COMPOSE) logs --no-color; exit 1; }; \
+>  echo ">>> integration: tests"; \
+>  CERT_PROBE_API_URL=$(IT_API_URL) CERT_PROBE_PROXY_URL=$(IT_PROXY_URL) \
+>    uv run pytest -m integration -q \
+>    || { echo ">>> integration: FAILED; logs follow" >&2; $(IT_COMPOSE) logs --no-color; exit 1; }
+
+integration-down:
+>@$(IT_COMPOSE) down -v --remove-orphans
 
 # ---------------------------------------------------------------------------
 # Cleanup

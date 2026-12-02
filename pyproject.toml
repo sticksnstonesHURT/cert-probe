@@ -48,5 +48,6 @@ testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
     "live: tests that hit the real network; run with `pytest -m live`",
+    "integration: tests that need the Docker integration stack; run with `make integration`",
 ]
-addopts = "-m 'not live'"
+addopts = "-m 'not live and not integration'"

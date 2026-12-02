@@ -1,0 +1,65 @@
+# Integration-test overlay: reverse proxy and a second client peer.
+#
+# Composed after the base file and the existing test overlay:
+#   docker compose -p cert-probe-it \
+#     -f compose.yaml -f compose.test.yaml \
+#     -f compose.proxy-test.yaml -f compose.trusted-proxy.yaml up -d
+#
+# Test-only. Nothing in this file is used in a normal deployment, and the proxy is a
+# testing choice: production proxy selection is still undecided (see
+# docs/integration-testing.md).
+#
+# Both extra services are attached **only** to tls-fixture-net with fixed addresses,
+# which is what makes the proxy assertions deterministic:
+#
+#   * tls-fixture   172.30.0.10  (existing fixture, declared in compose.test.yaml)
+#   * proxy         172.30.0.11  written into compose.trusted-proxy.yaml
+#   * client        172.30.0.12  second peer, so two client identities can be proven
+#
+# The proxy is not on the default network on purpose: if it were, it could reach the
+# API over that network and the API would see an address other than 172.30.0.11.
+#
+# Image pins are tag + digest because both matter to this repository's supply-chain
+# policy. Dependabot does not manage compose images here, so these two test-only
+# images are refreshed by hand — see docs/integration-testing.md.
+
+services:
+  cert-probe:
+    environment:
+      # Ordinary functional tests make far more requests than a real client would,
+      # all from two addresses, so the suite raises the limit well above the
+      # defaults. The dedicated rate-limit test recreates the container with
+      # IT_RATE_LIMIT_BURST=1 instead of relying on these values.
+      TLS_CHECKER_RATE_LIMIT_PER_MINUTE: ${IT_RATE_LIMIT_PER_MINUTE:-100000}
+      TLS_CHECKER_RATE_LIMIT_BURST: ${IT_RATE_LIMIT_BURST:-10000}
+
+  proxy:
+    # caddy:2.11-alpine, digest of the multi-architecture index.
+    image: caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # A port-only --from keeps automatic HTTPS off, so plain HTTP is served and no
+    # Caddyfile is needed. Verified: Caddy logs "automatic HTTPS is completely
+    # disabled for server". Caddy sets X-Forwarded-For/-Proto/-Host on its own.
+    command:
+      - caddy
+      - reverse-proxy
+      - --from
+      - ":8080"
+      - --to
+      - cert-probe:8000
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    networks:
+      tls-fixture-net:
+        ipv4_address: 172.30.0.11
+
+  client:
+    # curlimages/curl:8.23.0, digest of the multi-architecture index.
+    image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+    # The image's entrypoint is curl itself; sleeping keeps a second peer alive so
+    # tests can exec requests from it through the proxy.
+    entrypoint: ["/bin/sleep", "infinity"]
+    restart: unless-stopped
+    networks:
+      tls-fixture-net:
+        ipv4_address: 172.30.0.12

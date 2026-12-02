@@ -508,7 +508,7 @@ make check
 
 This runs `ruff format --check`, `ruff check`, `mypy` and `pytest`. 
 
-The suite is offline and deterministic; there are ten test files containing 189 test functions before parametrisation. 326 cases pass, with the two `live` tests deselected.
+The suite is offline and deterministic; there are twelve test files containing 257 test functions before parametrisation. 435 cases pass, with the two `live` tests deselected.
 
 | Area | Covered |
 |---|---|
@@ -521,13 +521,29 @@ The suite is offline and deterministic; there are ten test files containing 189 
 | Configuration | Fail-closed fixture validation, CA probing, immutability, caching |
 | Logging | Field order, levels, no private data, handler idempotency |
 | CLI contract | Argument parsing, exit code for every error kind, `--json` parity with the API document, stdout/stderr separation, import boundary |
+| Abuse controls | Token-bucket refill and burst, `Retry-After`, key isolation, LRU bound, concurrency guard accounting, 429/503 envelopes through the app |
 <br>
+
+### Integration tests
+
+The four certificate scenarios and the reverse-proxy behaviour are covered by a separate
+suite that runs against a real Docker stack:
+
+```bash
+make integration
+```
+
+It starts the API in test mode, the TLS fixture and a Caddy reverse proxy, runs
+`pytest -m integration`, then tears everything down. Those tests are excluded from
+`make check` by the `integration` marker. CI runs the same target in a dedicated
+`integration` job on every PR and publishing run.
+
+See [docs/integration-testing.md](docs/integration-testing.md) for the stack layout, the
+two-client identity test, the trusted-proxy requirement and the test-only image pins.
 
 ### What is not covered
 
-- **No automated integration test starts the fixture container.** The four certificate scenarios are verified manually with `curl` against the overlay, as shown above. Automating them is a candidate for a later phase.
-
-- `pytest -m live` performs real network checks against external hosts and is excluded by default, because those hosts are intermittent.
+- **The integration suite is AMD64-only in CI** and always runs against the local fixture; it never asserts against real external hosts. `pytest -m live` covers that, and is opt-in because those hosts are intermittent.
 
 - No coverage threshold is configured, and no coverage is reported.
 
@@ -697,4 +713,5 @@ They describe where this deployment saturates and how it fails; they are not a s
 | [docs/graceful-shutdown.md](docs/graceful-shutdown.md) | Signal path, drain behaviour and stop grace-period guidance |
 | [docs/cli.md](docs/cli.md) | CLI design, output and exit-code contracts, release conventions |
 | [docs/api-v1.md](docs/api-v1.md) | API v1 contract: endpoints, response shapes, status codes, error taxonomy |
+| [docs/integration-testing.md](docs/integration-testing.md) | Integration suite: stack layout, certificate switching, proxy validation, image pins |
 | [docs/ci-cd.md](docs/ci-cd.md) | CI/CD pipeline end to end: PR validation, publishing and releases |

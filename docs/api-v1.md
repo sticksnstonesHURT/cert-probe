@@ -1,7 +1,8 @@
 # API v1 contract
 
-**Status: Phase 0 approved; Phases 1–3 implemented.** Phase 5 remains a specification: where a
-section says "planned" or gives a future phase, it is not yet true of the running service.
+**Status: Phase 0 approved; Phases 1–3 and 5 implemented.** Phase 4 (authentication) is out
+of scope by decision. Where a section says "planned" it is not yet true of the running
+service.
 
 Contract version: **v1** · Written against application version `0.3.1`.
 
@@ -491,21 +492,31 @@ while the interactive pages are not exposed by default.
 
 ---
 
-## 15. Testing strategy (Phase 5)
+## 15. Testing strategy (Phase 5 — implemented)
 
 The existing mocked API tests stay: they test API behaviour independently of DNS, networks
 and TLS, and run on every commit.
 
-Added integration tests exercise the real path — HTTP through the FastAPI application, the
-engine, DNS and TLS — against the existing fixture containers, using the test-only SSRF
-fixture exception (`TLS_CHECKER_TEST_MODE=1` plus the fixture hostname/IP). The production
-`PUBLIC_ONLY` policy is never weakened to make a test pass.
+Integration tests exercise the real path — HTTP through the FastAPI application, the engine,
+DNS and TLS — against the existing fixture containers, using the test-only SSRF fixture
+exception (`TLS_CHECKER_TEST_MODE=1` plus the fixture hostname/IP). The production
+`PUBLIC_ONLY` policy is never weakened to make a test pass; one test asserts that it still
+blocks `localhost` while the exemption is active.
 
-Scenarios: valid certificate, expired certificate, wrong SAN, self-signed. Each asserts the
-**HTTP status and the JSON contract**, not just that something came back.
+Certificate scenarios: valid, expired, wrong SAN, self-signed. Each asserts the **HTTP
+status and the JSON contract**, not just that something came back.
 
-Integration tests are separately marked (`-m integration`) and excluded by default, and run
-in an opt-in CI job.
+Reverse-proxy validation runs the same stack through Caddy and covers the contract through a
+proxy, `413`/`429` end to end, and client identity: with an explicitly trusted proxy two
+distinct peers are rate-limited independently and a spoofed `X-Forwarded-For` earns nothing,
+while on the default configuration forwarded headers are ignored and both peers collapse
+onto the proxy. That pair is what makes the trusted-proxy claim evidence rather than
+assertion.
+
+Integration tests are marked `-m integration`, excluded from the default suite
+(`addopts = "-m 'not live and not integration'"`), and run in the `integration` job on every
+PR and publishing run. `make integration` owns the stack lifecycle. Full detail:
+`docs/integration-testing.md`.
 
 ---
 
@@ -518,7 +529,7 @@ in an opt-in CI job.
 | 2 | **Implemented.** CORS, body limit, `X-Request-ID`, security headers, `/ready` | `app/main.py`, `app/config.py`, `app/middleware.py`, tests |
 | 3 | **Implemented.** Per-IP rate limit, concurrency guard, `Retry-After` | `app/abuse.py`, `app/config.py`, `app/main.py`, `app/errors.py`, tests |
 | 4 | **Not implemented** — authentication is out of scope (D7) | — |
-| 5 | Integration tests, proxy/Uvicorn validation | `tests/`, `docs/`, `compose.test.yaml` |
+| 5 | **Implemented.** Integration tests, proxy/Uvicorn validation | `tests/integration/`, `compose.proxy-test.yaml`, `compose.trusted-proxy.yaml`, `Makefile`, `docs/integration-testing.md` |
 
 One phase at a time, `make check` green, evidence recorded, no phase started before the
 previous is reviewed.

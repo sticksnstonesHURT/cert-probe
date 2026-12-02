@@ -51,6 +51,74 @@ jobs:
       - name: Test
         run: uv run pytest -q
 
+  # Phase 5: real HTTP-to-TLS integration tests and reverse-proxy validation.
+  #
+  # Deliberately parallel to `build`: this job builds only the AMD64 image it needs,
+  # from the same cache scope, and does not duplicate the two-architecture build,
+  # start-up and smoke checks that `build` already performs.
+  integration:
+    name: Integration tests (TLS + reverse proxy)
+    runs-on: ubuntu-24.04
+    needs: quality
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies from lockfile
+        run: uv sync --locked
+
+      # tests/fixture/certs/ is gitignored, and only this job needs the certificates.
+      - name: Generate fixture certificates
+        run: bash tests/fixture/generate.sh
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Read-only cache use: the build job owns writing this scope, and two concurrent
+      # writers to one GHA cache scope can evict each other.
+      - name: Build production image from cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: cert-probe:dev
+          cache-from: type=gha,scope=amd64
+          provenance: false
+
+      - name: Run integration tests
+        env:
+          # The image was just built from the shared cache above; skip a second build.
+          IT_IMAGE_PREPARED: "1"
+        run: make integration
+
+      - name: Container logs on failure
+        if: failure()
+        run: |
+          set -uo pipefail
+          docker compose -p cert-probe-it -f compose.yaml -f compose.test.yaml \
+            -f compose.proxy-test.yaml -f compose.trusted-proxy.yaml \
+            logs --no-color || true
+
+      - name: Tear down integration stack
+        if: always()
+        run: make integration-down || true
+
   build:
     name: Build and smoke test (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}

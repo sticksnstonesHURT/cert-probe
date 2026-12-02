@@ -1,0 +1,32 @@
+# Integration-test overlay: start the API with explicit trusted-proxy arguments.
+#
+# Applied only when trusted-proxy behaviour is under test. Without this file the
+# container starts from the production CMD in the Dockerfile, which carries no
+# --proxy-headers/--forwarded-allow-ips of its own — that is the "default
+# configuration" case the integration suite also asserts.
+#
+# The command below is the production CMD plus the two flags, so the only difference
+# from a real deployment is the trusted-proxy configuration itself.
+#
+# 172.30.0.11 is the proxy service's fixed address in compose.proxy-test.yaml. These
+# two values must be changed together; there is no shared source for them because
+# compose cannot interpolate one service's address into another's command.
+#
+# This file does NOT change the production Dockerfile CMD. Shipping a trusted-proxy
+# configuration is a deployment concern and remains documented, not applied
+# (docs/api-v1.md section 10, docs/integration-testing.md).
+
+services:
+  cert-probe:
+    command:
+      - python
+      - -m
+      - uvicorn
+      - app.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - "172.30.0.11"
