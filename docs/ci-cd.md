@@ -1,8 +1,10 @@
 # CI/CD pipeline
 
-How a commit becomes a published multi-architecture image, and how a tag becomes a versioned GitHub Release.
+How a commit becomes a published multi-architecture image, and how a tag becomes a
+versioned GitHub Release with standalone CLI binaries attached.
 
-Written to match the workflows as they exist at `2a0688d`. 
+This describes `.github/workflows/` as it is. It deliberately cites no commit hash: the
+workflow files are the source of truth and a hash here only rots.
 
 **If a workflow changes, this document should change with it.**
 
@@ -12,27 +14,33 @@ Written to match the workflows as they exist at `2a0688d`.
 
 | What you do | What runs | What ends up in GHCR |
 |---|---|---|
-| Open a pull request | tests, build both architectures, smoke tests | nothing |
+| Open a pull request | quality, integration tests, build both architectures, smoke tests | nothing |
 | Push to `main` | the same, then publish | `sha-<short>`, `main` |
-| Push a `vX.Y.Z` tag | promote the existing `sha-<short>` manifests | `X.Y.Z`, `X.Y`, `latest` + GitHub Release |
+| Push a `vX.Y.Z` tag | build CLI binaries, then promote the existing `sha-<short>` manifests | `X.Y.Z`, `X.Y`, `latest` + GitHub Release with the binaries |
 <br>
  
- The important property: **a release never builds anything.** 
+ The important property: **a release never rebuilds the container image.**
 
 It re-points tags at the manifests that already passed smoke tests on `main`.
+
+The one thing a release does build is the standalone `probe` CLI: those executables are
+release assets rather than images, so they do not exist for a `main` push and are compiled
+from the tagged commit.
 
 ```mermaid
 flowchart LR
     A[push to main] --> B[quality]
-    B --> C[build amd64]
-    B --> D[build arm64]
-    C --> E[publish-index]
-    D --> E
-    E --> F["sha-short, main"]
+    B --> C[integration]
+    B --> D[build amd64]
+    B --> E[build arm64]
+    D --> F[publish-index]
+    E --> F
+    F --> G["sha-short, main"]
 
-    G["tag vX.Y.Z"] --> H[release: promote]
-    F -. reads child digests .-> H
-    H --> I["X.Y.Z, X.Y, latest<br/>GitHub Release"]
+    H["tag vX.Y.Z"] --> I[cli-binaries amd64 + arm64]
+    I --> J[release: promote and attach assets]
+    G -. reads child digests .-> J
+    J --> K["X.Y.Z, X.Y, latest<br/>GitHub Release + probe binaries"]
 ```
 
 ---
@@ -43,8 +51,8 @@ flowchart LR
 |---|---|---|---|---|
 | `pr.yml` | `pull_request` | `pr-<number>`, cancels in progress | `contents: read` | validate a PR |
 | `publish.yml` | push to `main`, `workflow_dispatch` | `publish-<event>-<ref>`, `queue: max` | `contents: read`, `packages: write` | publish `main` |
-| `_pipeline.yml` | `workflow_call` only | none — the caller owns queueing | none at workflow level | shared tests + builds |
-| `release.yml` | push of a `v*` tag | `release`, `queue: max` | `contents: write`, `packages: write` | promote + release |
+| `_pipeline.yml` | `workflow_call` only | none — the caller owns queueing | none at workflow level | shared quality, integration and build jobs |
+| `release.yml` | push of a `v*` tag | `release`, `queue: max` | `contents: write`, `packages: write` | build CLI binaries, promote, create the Release |
 <br>
 
 `_pipeline.yml` never runs on its own. `pr.yml` and `publish.yml` both call it, with `publish: false` and `publish: true` respectively.
@@ -60,7 +68,9 @@ Nothing is reported under `_pipeline.yml`.
 1. `quality` — checkout, uv + Python 3.12, `uv sync --locked`, `ruff format --check`,
    `ruff check`, `mypy`, `pytest`.
 
-2. `build` — matrix of `amd64` on `ubuntu-24.04` and `arm64` on `ubuntu-24.04-arm`,
+2. `integration` — see below. Depends on `quality`, runs beside `build`.
+
+3. `build` — matrix of `amd64` on `ubuntu-24.04` and `arm64` on `ubuntu-24.04-arm`,
    running in parallel, `fail-fast: false`.
 <br>
 
@@ -73,11 +83,51 @@ Each build job:
 
 There is no publishing job in a PR run at all. `publish-index` lives in `publish.yml`.
 
+### The integration job
+
+`integration` lives in `_pipeline.yml`, so it runs on **both** pull requests and publishing
+runs — there is no separate opt-in workflow.
+
+| Property | Value |
+|---|---|
+| Depends on | `quality` — it costs minutes, so it waits for lint, types and unit tests first |
+| Runner | one `ubuntu-24.04`, `timeout-minutes: 20`, `permissions: contents: read` |
+| Runs beside | `build` — it does not wait for either architecture build |
+| Architecture | AMD64 only |
+
+It builds **the production image for AMD64** — the same Dockerfile that ships — rather than
+running the application from the source tree, so the thing under test is the thing users
+receive. It does not duplicate `build`'s work: there is no ARM64 leg, no smoke run and no
+hardening assertions, because `build` already covers those on both architectures.
+
+The image comes from the same GHA cache scope the AMD64 build job writes
+(`cache-from: type=gha,scope=amd64`). The integration job reads that cache and never writes
+it: `build` owns the scope, and two concurrent writers can evict each other's entries.
+
+Sequence: checkout → uv 0.13.6 + Python 3.12 → `uv sync --locked` →
+`bash tests/fixture/generate.sh` (the fixture certificates are gitignored, and this is the
+only job that needs them) → Buildx → cached AMD64 build loaded as `cert-probe:dev` →
+`make integration` with `IT_IMAGE_PREPARED=1`, so the prepared image is reused rather than
+built twice.
+
+`make integration` owns the whole stack lifecycle: it refuses to start if a container named
+`cert-probe` already exists, generates certificates if absent, brings up the four-file
+Compose stack with `--wait`, runs `uv run pytest -m integration -q`, dumps Compose logs on
+failure, and tears down through an `EXIT` trap.
+
+Cleanup is deliberately belt-and-braces: the `EXIT` trap covers local use and normal CI
+runs, and the workflow adds `Container logs on failure` (`if: failure()`) plus
+`Tear down integration stack` (`if: always()`), so even a step killed by the job timeout
+leaves no containers or networks behind.
+
+What the suite asserts, and its limitations, are in `docs/integration-testing.md`.
+
 ---
 
 ## 4. What happens on a push to `main`
 
-Same `quality` and `build` jobs, with `publish: true`, so each build job additionally:
+Same `quality` and `build` jobs, and the same `integration` job, with `publish: true`,
+so each build job additionally:
 
 - Logs in to GHCR.
 - Pushes its single-architecture manifest as `sha-<short>-<arch>`.
@@ -96,21 +146,38 @@ Then `publish-index` in `publish.yml`:
 
 ## 5. What happens on a tag push
 
-`release.yml` runs one job with nine steps:
+`release.yml` runs two jobs. `cli-binaries` builds the standalone `probe` executables;
+`release` promotes the image and creates the GitHub Release.
+
+**`cli-binaries`** — matrix of AMD64 on `ubuntu-24.04` and ARM64 on `ubuntu-24.04-arm`,
+`timeout-minutes: 25`, `permissions: contents: read`. Each leg exports the locked runtime
+requirements with `uv export`, builds inside a digest-pinned `manylinux_2_28` container so
+the glibc floor stays at 2.28 rather than the runner's 2.39, asserts that floor across every
+ELF file, smoke-runs the binary with `--version`, and uploads one tarball artifact.
+
+**`release`** — `needs: cli-binaries`, `timeout-minutes: 10`, with these steps:
 
 | Step | What it does |
 |---|---|
 | Check out repository | `fetch-depth: 0` so the annotated tag and its commit are present |
-| Resolve commit and validate version | `git rev-parse "${GITHUB_REF}^{commit}"`; asserts tag = `v` + `pyproject` version = `APP_VERSION`; rejects anything that is not `X.Y.Z` |
+| Resolve commit and validate version | `git rev-parse "${GITHUB_REF}^{commit}"`; asserts tag = `v` + `pyproject` version = `APP_VERSION`, read from `app/version.py`; rejects anything that is not `X.Y.Z` |
 | Log in to GHCR | needed to read and write tags |
 | Inspect published index and existing release tag | reads `sha-<short>`, extracts both child digests, and classifies `X.Y.Z` as `absent`, `identical` or conflicting |
 | Compute alias eligibility | decides which moving aliases may be written (§8) |
 | Create release tags | one `imagetools create` from the two child digests |
 | Verify release tags | children, platforms, and digest equality |
-| Create GitHub Release | `gh release create --generate-notes`, idempotent |
+| Download CLI binaries | fetches both architecture artifacts from `cli-binaries` |
+| Generate SHA256SUMS | one checksum file covering both tarballs |
+| Create GitHub Release | attaches both tarballs and `SHA256SUMS`; `--generate-notes` when creating |
 | Write job summary | tags written, digests, and why any alias was skipped |
 
-If the exact `X.Y.Z` tag already exists with identical content the step is skipped rather than rewritten; if it exists with *different* content the run fails.
+Because `release` needs `cli-binaries`, a failed binary build blocks promotion: the tag is
+not re-pointed and no partial Release is created.
+
+If the exact `X.Y.Z` tag already exists with identical content the step is skipped rather
+than rewritten; if it exists with *different* content the run fails. If the **Release object**
+already exists, the assets are uploaded with `gh release upload --clobber` instead of the job
+exiting, so a rerun repairs a release whose asset upload failed.
 
 ---
 
@@ -132,7 +199,7 @@ A normal push therefore moves `sha-<short>` and `main` while leaving `latest` wh
 
 ---
 
-## 7. How promotion works, and why nothing is rebuilt
+## 7. How promotion works, and why the image is never rebuilt
 
 ```
 sha-<short>            index
@@ -149,6 +216,11 @@ The result is a **new index object pointing at the same two manifests**.
 Layers and configs are untouched, so the child digests are identical to the tested ones. 
 
 Only the index wrapper is new, in practice it hashes identically when the inputs are identical, but that is not relied upon: verification compares child digests, never the wrapper.
+
+The CLI binaries are the exception to "nothing is rebuilt": they are not part of any image,
+so `cli-binaries` compiles them from the tagged commit before promotion. Their glibc floor
+and contents are asserted in that job, which is why the release does not need to rebuild the
+image to ship them.
 
 ---
 
@@ -214,8 +286,10 @@ Declaring *any* permission in a `permissions:` block resets every unlisted scope
 | Job | Declared | Effective on a PR | Effective on publish |
 |---|---|---|---|
 | `quality` | `contents: read` | read | read |
+| `integration` | `contents: read` | read | read |
 | `build` | *(none — inherits)* | `contents: read` | `contents: read`, `packages: write` |
 | `publish-index` | `contents: read`, `packages: write` | not present | read + write |
+| `cli-binaries` | `contents: read` | not present | read |
 | `release` | `contents: write`, `packages: write` | not present | read + write |
 
 Adding `permissions: contents: read` to `build` would silently set `packages: none` and break `docker push` on the publish path — the comment in the file says so.
@@ -248,21 +322,22 @@ Two consequences worth remembering:
 
 ```bash
 # 1. bump the version in both places
-#    pyproject.toml        version = "0.2.0"
-#    app/version.py        APP_VERSION = "0.2.0"
+#    pyproject.toml        version = "X.Y.Z"
+#    app/version.py        APP_VERSION = "X.Y.Z"
 uv lock                       # if dependencies changed
 make check                    # must be green
+make integration              # recommended: what the integration job will run
 
 # 2. commit and push
 git add pyproject.toml app/version.py uv.lock
-git commit -m "release: prepare v0.2.0"
+git commit -m "release: prepare vX.Y.Z"
 git push
 
 # 3. WAIT for the Publish run to finish (it creates sha-<short>)
 
 # 4. annotated tag, then push it
-git tag -a v0.2.0 -m "v0.2.0"
-git push origin v0.2.0
+git tag -a vX.Y.Z -m "vX.Y.Z"
+git push origin vX.Y.Z
 ```
 
 Step 3 is not optional. 
@@ -273,13 +348,15 @@ The release promotes an index that must already exist; tagging  earlier fails wi
 Verify afterwards:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/OWNER/cert-probe:0.2.0
+docker buildx imagetools inspect ghcr.io/OWNER/cert-probe:X.Y.Z
 docker buildx imagetools inspect ghcr.io/OWNER/cert-probe:latest --format '{{.Manifest.Digest}}'
-gh release view v0.2.0
+gh release view vX.Y.Z
+gh release view vX.Y.Z --json assets --jq '.assets[].name'
 ```
 
 `X.Y.Z`, `X.Y` and `latest` must report one index digest, listing `linux/amd64` and
-`linux/arm64` with the same child digests as `sha-<short>`.
+`linux/arm64` with the same child digests as `sha-<short>`. The asset list must show two
+`cert-probe-<version>-linux-<arch>.tar.gz` archives and `SHA256SUMS`.
 
 ---
 
@@ -294,6 +371,8 @@ gh release view v0.2.0
 | `Artifact not found for name: digest-amd64` | digest artifact missing (build skipped the push, or retention expired) | rerun the publish workflow |
 | `queue: max` rejected at validation | combined with `cancel-in-progress: true` | keep them in separate workflows |
 | actionlint: `unexpected key "queue"` | the linter's schema predates the `queue` property | run with `-ignore 'unexpected key "queue"'`; do not delete the key |
+| `ABORT: a container named 'cert-probe' already exists.` | the integration target found a container using the fixed `container_name` | stop it (`make down`, or `docker rm -f cert-probe`); a `-p` project name cannot isolate that name |
+| integration job fails with no obvious cause | the stack or the reverse proxy did not come up | the job prints Compose logs on failure; reproduce with `make integration` locally |
 
 ---
 
@@ -313,6 +392,20 @@ gh release view v0.2.0
 
 - **actionlint lags behind** on `queue` (latest release v1.7.12, March 2026).
 
+- **The integration job is not a required check yet.** It runs on every pull request and
+  publishing run, but blocking a merge needs a branch protection rule, which is repository
+  configuration rather than a workflow file.
+
+- **Integration tests run on AMD64 only**, and only against the local TLS fixture — never
+  against external hosts. `pytest -m live` covers those, opt-in.
+
+- **A failed CLI binary build blocks the Release.** Promotion waits on `cli-binaries`, so a
+  PyInstaller or glibc-floor failure delays a release even though the image itself is already
+  built and tested. That is the safe direction: no partial release.
+
+- **The two integration-test images are pinned by hand** (Caddy, curl); there is no `docker`
+  Dependabot ecosystem. See `docs/integration-testing.md` §9.
+
 ---
 
 ## 14. Where to look
@@ -320,6 +413,9 @@ gh release view v0.2.0
 | Concern | File |
 |---|---|
 | tests, builds, smoke, hardening, digest capture | `.github/workflows/_pipeline.yml` |
+| integration tests, stack lifecycle, Compose overlays | `.github/workflows/_pipeline.yml`, `Makefile`, `compose.proxy-test.yaml`, `compose.trusted-proxy.yaml` |
+| what the integration suite asserts | `docs/integration-testing.md` |
+| CLI binary build, glibc floor, release assets | `.github/workflows/release.yml`, `packaging/` |
 | PR triggers and cancellation | `.github/workflows/pr.yml` |
 | index stitching, `main` tag, publish concurrency | `.github/workflows/publish.yml` |
 | version validation, alias rules, release creation | `.github/workflows/release.yml` |

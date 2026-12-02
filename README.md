@@ -58,6 +58,25 @@ Values above are illustrative.
 
 --------
 
+## Getting oriented
+
+Returning to this project after a while? Start here.
+
+| Question | Answer |
+|---|---|
+| What is Cert Probe? | A TLS certificate inspector: it opens a TLS connection to a hostname, verifies the chain and hostname, and reports the result. |
+| What are its parts? | A shared inspection engine, an HTTP API for the web frontend, and a standalone Linux CLI. See [What it does](#what-it-does) and [Repository layout](#repository-layout). |
+| Where is the shared engine? | `app/checker.py` (TLS) and `app/netguard.py` (DNS and destination policy). Neither imports FastAPI, so both the API and the CLI use them. |
+| Where is the CLI? Where is the API? | CLI: `cli/`. API: `app/main.py` plus `app/schemas.py`, `app/errors.py`. |
+| How do I run it locally? | [Quick start](#quick-start); container and dev commands in [docs/commands.md](docs/commands.md). |
+| How do I use and configure the CLI? | [Command-line interface](#command-line-interface) and [docs/cli.md](docs/cli.md) — there is **no configuration file**; flags plus `TLS_CHECKER_*` variables only. |
+| How does the API work? | [HTTP API](#http-api) and the full contract in [docs/api-v1.md](docs/api-v1.md). |
+| How do I run the tests? | [Testing](#testing); the integration suite is `make integration`, see [docs/integration-testing.md](docs/integration-testing.md). |
+| How does CI/CD work? | [docs/ci-cd.md](docs/ci-cd.md). |
+| Something is broken — where now? | [docs/commands.md](docs/commands.md#8-when-something-is-wrong) for symptoms, [docs/ci-cd.md](docs/ci-cd.md) §12 for CI failures. |
+
+--------
+
 ## Quick start
 
 #### Requirements: 
@@ -288,6 +307,13 @@ probe example.com --json | jq .error.kind
 | `--version`, `--help` | Print the version, or the usage text. |
 
 The four timeout variables are the ones the API reads, and combinations are validated the same way, so `--overall-deadline 1 --connect-timeout 5` is rejected with the server's own message. IP literals and `host:port` are rejected: the port is a separate flag, because an IP address has no SNI and would need a certificate-matching path the engine does not implement.
+
+### CLI configuration
+
+There is **no configuration file** for `probe` — no `--config` flag, no `probe.toml`. Only the
+four timeouts have environment variables, and an explicit flag always wins over the
+environment. Precedence, the full table and configuration troubleshooting are in
+[docs/cli.md](docs/cli.md) §5.2.
 
 ### Destination policy
 
@@ -555,6 +581,9 @@ two-client identity test, the trusted-proxy requirement and the test-only image 
 
 ## Operations and development
 
+A task-oriented version of this list — first run after a clone, running the CLI, the
+integration suite, git history — is in [docs/commands.md](docs/commands.md).
+
 | Command | Purpose |
 |---|---|
 | `make check` | Lint, type-check, run the offline test suite |
@@ -712,6 +741,7 @@ They describe where this deployment saturates and how it fails; they are not a s
 | [docs/amd64-verification.md](docs/amd64-verification.md) | Native AMD64 build and validation, including a DNS incident log |
 | [docs/graceful-shutdown.md](docs/graceful-shutdown.md) | Signal path, drain behaviour and stop grace-period guidance |
 | [docs/cli.md](docs/cli.md) | CLI design, output and exit-code contracts, release conventions |
+| [docs/commands.md](docs/commands.md) | Practical command reference: setup, run, test, git |
 | [docs/api-v1.md](docs/api-v1.md) | API v1 contract: endpoints, response shapes, status codes, error taxonomy |
 | [docs/integration-testing.md](docs/integration-testing.md) | Integration suite: stack layout, certificate switching, proxy validation, image pins |
 | [docs/ci-cd.md](docs/ci-cd.md) | CI/CD pipeline end to end: PR validation, publishing and releases |

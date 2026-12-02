@@ -1,12 +1,41 @@
 # Cert Probe CLI (`probe`)
 
-**Status: Planned.** No CLI exists yet. This document records the decisions taken
-before implementation and is the reference for the CLI milestone. Everything here
-describes agreed scope, not verified behaviour. The one exception is the shared TLS
-inspection engine, which is implemented and verified — see §4.
+**Status: implemented and released.** `probe` ships as standalone Linux executables for
+AMD64 and ARM64 in each GitHub Release. This document is both the contract — what the CLI
+does and guarantees — and the practical guide: how to install, configure and troubleshoot it.
 
-Related: `CERT_PROBE_HANDOVER.md` §18/§25 (scope and acceptance criteria),
-`docs/ci-cd.md` (existing pipeline that this document extends).
+Related: `docs/ci-cd.md` (how the binaries are built and released),
+`docs/api-v1.md` (the HTTP API, which shares the same inspection engine).
+
+---
+
+## Quick start
+
+`probe` is a standalone executable: **no Python is required** on the machine that runs it.
+
+```bash
+# install — the README has the checksum-verified sequence and the asset names
+tar xzf cert-probe-<version>-linux-amd64.tar.gz
+sudo install -m 0755 probe/probe /usr/local/bin/probe
+
+probe --version                      # probe (cert-probe) <version>
+probe example.com                    # human-readable result
+probe example.com --json | jq .      # the same document the API returns
+```
+
+Per-architecture asset names, the `SHA256SUMS` check and the glibc baseline live in the
+README's [Command-line interface](../README.md#command-line-interface) section. The binaries
+and the container image are released from the same tag.
+
+Working from a checkout needs no install:
+
+```bash
+uv run probe example.com
+uv run probe --help
+```
+
+`probe --help` is the authoritative option list (§5). Exit codes are in §7, output formats in
+§8, timeouts in §12 and configuration in §5.2.
 
 ---
 
@@ -131,6 +160,10 @@ probe <hostname> [options]
 | `--version` | Print `probe (cert-probe) <version>` and exit `0`. |
 | `--help` | Standard usage text. Exit `0`. |
 
+The four timeout flags — `--dns-timeout`, `--connect-timeout`, `--handshake-timeout`,
+`--overall-deadline` — are covered in §5.2 together with their environment variables, and in
+§12 for the semantics.
+
 ### 5.1 Hostname rules
 
 Validation is `app.schemas.validate_hostname`, reused verbatim:
@@ -147,6 +180,51 @@ Validation is `app.schemas.validate_hostname`, reused verbatim:
 
 Validation happens **before** anything is logged. No raw argument value is ever written
 to a log line; only the normalised hostname reaches diagnostics (§9).
+
+### 5.2 Configuration: flags and environment only
+
+There is **no configuration file**. `probe` is configured by command-line flags and, for the
+four timeouts, by the same environment variables the API reads. There is no `--config` flag,
+no `probe.toml`, and nothing under `~/.config/probe/` — if you are looking for one, it does
+not exist (§16 lists it as out of scope).
+
+The four timeout flags mirror the environment variables exactly. Unset flags fall back to the
+environment value and then to the built-in default, so precedence is:
+
+1. an explicit flag — `probe example.com --connect-timeout 2`
+2. the environment variable — `TLS_CHECKER_CONNECT_TIMEOUT=2 probe example.com`
+3. the built-in default
+
+| Flag | Environment variable | Default |
+|---|---|---|
+| `--dns-timeout SECONDS` | `TLS_CHECKER_DNS_TIMEOUT` | `3.0` |
+| `--connect-timeout SECONDS` | `TLS_CHECKER_CONNECT_TIMEOUT` | `5.0` |
+| `--handshake-timeout SECONDS` | `TLS_CHECKER_TLS_HANDSHAKE_TIMEOUT` | `5.0` |
+| `--overall-deadline SECONDS` | `TLS_CHECKER_OVERALL_DEADLINE` | `10.0` |
+
+`--port`, `--allow-private` and `--json` have no environment variable; they are flags only.
+In particular `--allow-private` is deliberately not settable through the environment, so it
+cannot be enabled by accident in a shared shell (§6.2).
+
+Overrides are validated by the same `Settings` code the service uses: each value must be
+finite and positive, the overall deadline must be at least the largest phase timeout and at
+most 30 seconds. There is no separate CLI validation path, so a bad combination fails with
+the service's own message and exit `2`.
+
+`probe --help` shows the **built-in** defaults in its option help; it does not evaluate the
+environment, so it will not show the values a particular machine will actually use. To be
+certain, pass the flags explicitly.
+
+#### Troubleshooting configuration
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `probe: TLS_CHECKER_... must be ...`, exit `2` | a malformed environment variable | correct or unset it; `probe` reads the same variables as the service |
+| `probe: overall_deadline_seconds must be at least the largest phase timeout`, exit `2` | a phase budget exceeds the overall budget | raise `--overall-deadline` or lower the phase flag |
+| exit `2`, `hostname must ...` | invalid hostname: URL, `host:port`, IP literal, space, non-ASCII | pass a bare DNS name; use `--port` for a port |
+| exit `3`, `blocked_destination` | the destination is not globally routable | add `--allow-private` for hosts on your own network (§6) |
+| exit `1` | a certificate finding, not a tool failure | read `error.kind` in the output or `--json` (§7) |
+| `probe: command not found` | the binary is not on `PATH` | install it with `install -m 0755 probe/probe /usr/local/bin/probe` |
 
 ---
 

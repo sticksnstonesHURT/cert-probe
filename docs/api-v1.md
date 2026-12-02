@@ -1,8 +1,7 @@
 # API v1 contract
 
-**Status: Phase 0 approved; Phases 1–3 and 5 implemented.** Phase 4 (authentication) is out
-of scope by decision. Where a section says "planned" it is not yet true of the running
-service.
+**Status: implemented.** Phases 1–3 and 5 are in place; Phase 4 (authentication) is out of
+scope by decision. This document describes the running service, not intentions.
 
 Contract version: **v1** · Written against application version `0.3.1`.
 
@@ -252,9 +251,9 @@ One enum covering both families, so the frontend branches in exactly one place:
 | `method_not_allowed` | 405 | Wrong HTTP method |
 | `http_error` | 4xx | Any other HTTP-level error |
 | `internal_error` | 500 | Unhandled exception; message is always generic |
-| `payload_too_large` | 413 | Body exceeded the limit (planned, Phase 2) |
-| `rate_limited` | 429 | Per-IP rate limit exceeded (planned, Phase 3) |
-| `capacity_exceeded` | 503 | Inspection concurrency limit reached (planned, Phase 3) |
+| `payload_too_large` | 413 | Body exceeded the limit |
+| `rate_limited` | 429 | Per-IP rate limit exceeded |
+| `capacity_exceeded` | 503 | Inspection concurrency limit reached |
 
 `expired`, `hostname_mismatch` and `certificate_invalid` **never** appear in an envelope:
 they are findings and always arrive as `200`. This keeps the existing
@@ -550,3 +549,36 @@ previous is reviewed.
 `--forwarded-allow-ips` value (§10). Without it, per-IP rate limiting behind the reverse
 proxy would bucket every request under the proxy's address, and a wildcard would let clients
 forge their IP.
+
+---
+
+## 18. Configuration reference
+
+All configuration is environment-only: there is **no configuration file** for the service,
+and the CLI has none either (`docs/cli.md` §5.2). Invalid values abort startup with a
+`ConfigError` rather than falling back to a default — the same rule for the API and the CLI.
+
+| Variable | Default | Range / notes |
+|---|---|---|
+| `TLS_CHECKER_DNS_TIMEOUT` | `3.0` | seconds, finite and `> 0` |
+| `TLS_CHECKER_CONNECT_TIMEOUT` | `5.0` | seconds, per address attempt |
+| `TLS_CHECKER_TLS_HANDSHAKE_TIMEOUT` | `5.0` | seconds |
+| `TLS_CHECKER_OVERALL_DEADLINE` | `10.0` | seconds; `>=` the largest phase, `<= 30` |
+| `TLS_CHECKER_RATE_LIMIT_PER_MINUTE` | `60` | integer `1`–`100000` |
+| `TLS_CHECKER_RATE_LIMIT_BURST` | `10` | integer `1`–`10000` |
+| `TLS_CHECKER_MAX_CONCURRENT_INSPECTIONS` | `8` | integer `1`–`1000` |
+| `TLS_CHECKER_CORS_ORIGINS` | unset | comma-separated absolute origins; unset disables CORS |
+| `TLS_CHECKER_ENABLE_DOCS` | unset | `"1"` enables `/docs` and `/redoc`; `/openapi.json` is always on |
+| `TLS_CHECKER_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+
+The four timeout variables are also read by the CLI, so a value set for the service applies
+to `probe` as well unless a CLI flag overrides it.
+
+Test-only variables — `TLS_CHECKER_TEST_MODE`, `TLS_CHECKER_FIXTURE_HOSTNAME`,
+`TLS_CHECKER_FIXTURE_IP`, `TLS_CHECKER_ADDITIONAL_CA_FILE` — fail closed: setting any of them
+without `TEST_MODE=1` is a `ConfigError`, and `TEST_MODE=1` requires both the fixture
+hostname and an RFC1918 fixture IP. They exist for the fixture overlay and the integration
+suite only.
+
+The upper bounds on the three abuse controls are defensive: a typo such as `600` instead of
+`60` fails at startup rather than silently configuring an effectively unlimited control.
