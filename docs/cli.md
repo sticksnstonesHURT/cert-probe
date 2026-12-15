@@ -727,9 +727,11 @@ and prints a compact `CheckResponse` such as:
 server-side telemetry (`app/main.py` logs them) and are deliberately absent from the API
 document. `--json` matches the `CheckResponse` document, not the internal dataclass.
 
-The CLI emits this document as a single compact line using the same separators as
-Starlette's `JSONResponse`, so it is byte-comparable with an HTTP `200` `CheckResponse`
-body and pipe-friendly for `jq`; it is not comparable with HTTP `ErrorEnvelope` bodies.
+The CLI emits a single compact `CheckResponse` JSON document suitable for tools such as
+`jq`. HTTP `200` responses share its schema, field names, error kinds and verification
+semantics. Certificate-finding messages may differ because the HTTP API uses fixed public
+wording while the CLI preserves engine diagnostics. Byte-for-byte equality is therefore not
+guaranteed. HTTP non-`2xx` inspection failures use the separate `ErrorEnvelope` format.
 
 ### 8.2 Tri-state honesty
 
@@ -941,10 +943,11 @@ CLI tests live in `tests/` and run under the existing `make check` gate.
   in CI and fail everywhere else.
 - **Exit-code coverage** is asserted per `ErrorKind`, including the §7.1 completeness test
   over `typing.get_args(ErrorKind)`.
-- **JSON shape** is asserted against `to_response()` output, the mapping shared with HTTP
-  `200` `CheckResponse` bodies. Tests do not assert universal equality between CLI `--json`
-  and HTTP error responses: CLI engine failures remain `CheckResponse`, while HTTP non-`2xx`
-  inspection failures use `ErrorEnvelope` on `main`.
+- **JSON shape** is asserted against `to_response()` output, the schema mapping shared with
+  HTTP `200` `CheckResponse` bodies. Tests do not assert universal byte-for-byte equality:
+  certificate-finding messages may differ because HTTP uses fixed public wording while the
+  CLI preserves engine diagnostics, and CLI engine failures remain `CheckResponse` while
+  HTTP non-`2xx` inspection failures use `ErrorEnvelope` on `main`.
 - **Stream separation** is asserted: `--json` stdout parses as JSON with diagnostics
   directed to stderr.
 - **Phase classification** includes a test that a handshake-deadline exhaustion is

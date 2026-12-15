@@ -170,6 +170,8 @@ Certificate answers:
 | SAN does not match hostname | 200 | `false` | `false` | `hostname_mismatch` |
 | Untrusted chain, e.g. self-signed | 200 | `false` | `null` | `certificate_invalid` |
 
+Certificate-finding `error.message` values use fixed API wording (`certificate has expired`, `certificate does not match the requested hostname`, `certificate verification failed`); raw engine diagnostics are not returned over HTTP. Structured certificate fields and tri-state values keep their existing semantics.
+
 Failures — `CheckResponse` fields are absent, the body is the envelope:
 <br>
 
@@ -218,7 +220,7 @@ certificate finding:
 ```
 
 `kind` is one of `validation_error` (422), `not_found` (404), `method_not_allowed` (405), `payload_too_large` (413), `rate_limited` (429), `capacity_exceeded` (503), `http_error` (other HTTP errors) or `internal_error` (500) for request-level problems, and one of the inspection kinds listed above for failures that prevented an answer.
-Only validation errors carry `details`. The envelope has no dedicated hostname field; human-readable `error.message` values may contain the hostname or resolved addresses.
+Only validation errors carry `details`. Public engine and finding messages use fixed API-controlled wording; raw engine diagnostics — requested hostnames, resolved addresses, resolver/socket/OS/OpenSSL/parser details, timeout durations, capacity values, paths and raw exception text — are excluded from HTTP `error.message`. Responses can still contain caller-derived content in structured fields: `200` findings include the normalized `hostname`, and validation details may contain caller-supplied field names or invalid labels. Use HTTP status and `error.kind` for machine decisions; detailed wording is in [`docs/api-v1.md` §§5–6](docs/api-v1.md#5-success-responses-2xx). The CLI may preserve more detailed engine diagnostics.
 
 Inspection responses carry `Cache-Control: no-store`, because certificate state is
 time-sensitive.

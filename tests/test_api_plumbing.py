@@ -23,11 +23,27 @@ from app.config import Settings
 from app.main import MAX_BODY_SIZE_BYTES, create_app
 from app.middleware import REQUEST_ID_HEADER, SECURITY_HEADERS, RequestContextMiddleware
 
+SYNTHETIC_PLUMBING_FINDING_DIAGNOSTIC = (
+    "SSL_PLUMBING_INTERNAL 10.23.45.67 resolver.internal.example "
+    "OpenSSL=X509_VERIFY_FAILED /srv/internal/app/checker.py"
+)
 VERIFIED = CheckResult(hostname="example.com", verified=True, hostname_verified=True)
 EXPIRED_FINDING = CheckResult(
     hostname="expired.example.com",
     verified=False,
-    error=CheckError(kind="expired", message="certificate has expired"),
+    error=CheckError(kind="expired", message=SYNTHETIC_PLUMBING_FINDING_DIAGNOSTIC),
+)
+HOSTNAME_MISMATCH_FINDING = CheckResult(
+    hostname="example.com",
+    verified=False,
+    hostname_verified=False,
+    error=CheckError(kind="hostname_mismatch", message=SYNTHETIC_PLUMBING_FINDING_DIAGNOSTIC),
+)
+CERTIFICATE_INVALID_FINDING = CheckResult(
+    hostname="example.com",
+    verified=False,
+    hostname_verified=None,
+    error=CheckError(kind="certificate_invalid", message=SYNTHETIC_PLUMBING_FINDING_DIAGNOSTIC),
 )
 ALLOWED_ORIGIN = "https://app.example.com"
 DENIED_ORIGIN = "https://denied.example"
@@ -551,7 +567,7 @@ def test_rate_limit_response_exposes_retry_headers_only_for_allowed_origin(
 def test_dns_capacity_response_exposes_retry_headers_only_for_allowed_origin(
     cors_client: TestClient, path: str, origin: str, allowed: bool
 ) -> None:
-    message = "DNS subsystem at capacity (32 concurrent calls); try again shortly"
+    message = "SYNTHETIC_DNS_CAPACITY 32 concurrent calls 10.23.45.67 resolver.internal.example"
     fake = CheckResult(
         hostname="example.com",
         error=CheckError(kind="dns_capacity_exceeded", message=message),
@@ -563,8 +579,13 @@ def test_dns_capacity_response_exposes_retry_headers_only_for_allowed_origin(
 
     assert response.status_code == 503
     assert response.json() == {
-        "error": {"kind": "dns_capacity_exceeded", "message": message, "details": None}
+        "error": {
+            "kind": "dns_capacity_exceeded",
+            "message": "DNS resolution capacity exhausted; retry shortly",
+            "details": None,
+        }
     }
+    assert message not in response.text
     _assert_cors_exposure(response, allowed)
     _assert_positive_retry_after(response, str(CONCURRENCY_RETRY_AFTER_SECONDS))
 
@@ -647,12 +668,22 @@ def test_draining_readiness_preserves_no_retry_after_with_allowed_origin(
     [(ALLOWED_ORIGIN, True), (DENIED_ORIGIN, False)],
 )
 @pytest.mark.parametrize(
-    "result",
-    [VERIFIED, EXPIRED_FINDING],
-    ids=["verified", "expired-finding"],
+    ("result", "expected_message"),
+    [
+        (VERIFIED, None),
+        (EXPIRED_FINDING, "certificate has expired"),
+        (HOSTNAME_MISMATCH_FINDING, "certificate does not match the requested hostname"),
+        (CERTIFICATE_INVALID_FINDING, "certificate verification failed"),
+    ],
+    ids=["verified", "expired-finding", "hostname-mismatch", "certificate-invalid"],
 )
 def test_single_headers_on_successful_inspection(
-    cors_client: TestClient, path: str, origin: str, allowed: bool, result: CheckResult
+    cors_client: TestClient,
+    path: str,
+    origin: str,
+    allowed: bool,
+    result: CheckResult,
+    expected_message: str | None,
 ) -> None:
     with patch("app.main.check_certificate", return_value=result):
         response = cors_client.post(
@@ -664,8 +695,12 @@ def test_single_headers_on_successful_inspection(
     assert response.status_code == 200
     body = response.json()
     assert body["verified"] is result.verified
-    if result.error is not None:
-        assert body["error"]["kind"] == result.error.kind
+    if result.error is None:
+        assert expected_message is None
+        assert body["error"] is None
+    else:
+        assert body["error"] == {"kind": result.error.kind, "message": expected_message}
+        assert SYNTHETIC_PLUMBING_FINDING_DIAGNOSTIC not in response.text
     _assert_single_application_headers(response, "trace-200", allowed)
     assert response.headers.get_list("Retry-After") == []
 
