@@ -9,14 +9,17 @@ proportionate and avoids ``BaseHTTPMiddleware``'s request-body quirks.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from uuid import uuid4
 
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.errors import envelope_response
+from app.errors import envelope_response, internal_error_response
 
 REQUEST_ID_HEADER = "X-Request-ID"
+EXPOSED_HEADERS = "Retry-After, X-Request-ID"
 
 # Sent on every API response. HSTS and any CSP belong at the reverse proxy, which
 # is where TLS terminates.
@@ -44,28 +47,53 @@ def normalise_request_id(supplied: str | None) -> str:
 
 
 class RequestContextMiddleware:
-    """Attach a request ID and the standard security headers to every response."""
+    """Attach request correlation, security headers and CORS exposure metadata."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, cors_origins: Collection[str] = ()) -> None:
         self.app = app
+        self.cors_origins = tuple(cors_origins)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        request_id = normalise_request_id(Headers(scope=scope).get(REQUEST_ID_HEADER))
+        request_headers = Headers(scope=scope)
+        request_id = normalise_request_id(request_headers.get(REQUEST_ID_HEADER))
+        origin = request_headers.get("origin")
+        origin_allowed = origin is not None and origin in self.cors_origins
         scope.setdefault("state", {})["request_id"] = request_id
 
+        response_started = False
+
         async def send_with_headers(message: Message) -> None:
+            nonlocal response_started
+
             if message["type"] == "http.response.start":
+                response_started = True
                 headers = MutableHeaders(scope=message)
                 headers[REQUEST_ID_HEADER] = request_id
                 for name, value in SECURITY_HEADERS.items():
                     headers.setdefault(name, value)
+                if origin_allowed:
+                    headers["Access-Control-Expose-Headers"] = EXPOSED_HEADERS
             await send(message)
 
-        await self.app(scope, receive, send_with_headers)
+        try:
+            await self.app(scope, receive, send_with_headers)
+        except ClientDisconnect:
+            # The peer is gone; preserve the existing disconnect signal.
+            raise
+        except Exception:
+            if response_started:
+                raise
+
+            # Send the generic 500 through this middleware's header wrapper, then
+            # re-raise so Starlette's outer ServerErrorMiddleware owns traceback
+            # logging and suppresses a duplicate response for the started one.
+            response = internal_error_response()
+            await response(scope, receive, send_with_headers)
+            raise
 
 
 class BodyLimitMiddleware:

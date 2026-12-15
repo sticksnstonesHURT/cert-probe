@@ -144,6 +144,15 @@ def envelope_response(
     )
 
 
+def internal_error_response() -> JSONResponse:
+    """Build the generic 500 envelope shared by the exception handler and middleware."""
+    return envelope_response(
+        status_code=500,
+        kind="internal_error",
+        message=INTERNAL_ERROR_MESSAGE,
+    )
+
+
 async def _handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     details = [
         ValidationDetail(
@@ -201,14 +210,17 @@ async def _handle_http_exception(request: Request, exc: StarletteHTTPException) 
 
 
 async def _handle_unexpected_exception(request: Request, exc: Exception) -> JSONResponse:
-    # logger.exception relies on sys.exc_info(); Starlette invokes this handler
-    # from inside its except block, so the active exception is the one we want.
+    # Starlette invokes this handler from inside its except block. Passing the
+    # original exception explicitly keeps exc_info intact even when middleware
+    # has already transmitted the generic response before re-raising.
     logger.exception(
-        "unhandled exception on %s %s",
+        "unhandled exception on %s %s request_id=%s",
         request.method,
         request.url.path,
+        getattr(request.state, "request_id", "-"),
+        exc_info=exc,
     )
-    return envelope_response(status_code=500, kind="internal_error", message=INTERNAL_ERROR_MESSAGE)
+    return internal_error_response()
 
 
 def register_exception_handlers(app: FastAPI) -> None:
