@@ -324,19 +324,18 @@ the only top-level field is `error`, containing `kind`, `message` and `details`.
 | `405` | `method_not_allowed` | envelope | no | |
 | `413` | `payload_too_large` | envelope | no | Phase 2 |
 | `422` | `validation_error` | envelope | no | `details` populated |
-| `429` | `rate_limited` | envelope | yes | `Retry-After` present |
+| `429` | `rate_limited` | envelope | yes | `Retry-After` present (calculated whole-second delay) |
 | `500` | `unknown_error` / `internal_error` | envelope | maybe | Message never leaks internals |
 | `502` | `dns_failure` / `connection_failure` | envelope | yes | Upstream problem |
-| `503` | `dns_capacity_exceeded` / `capacity_exceeded` | envelope | yes | `Retry-After` currently present for `capacity_exceeded`; intended for both (§9 note) |
+| `503` | `dns_capacity_exceeded` / `capacity_exceeded` | envelope | yes | `Retry-After` present (current 1-second capacity hint) |
 | `504` | `dns_timeout` / `connection_timeout` / `tls_timeout` | envelope | yes | |
 
 A finding is never retried; a `502`/`503`/`504` may be.
 
-Current implementation gap: `capacity_exceeded` (`503` from the concurrency guard) includes
-`Retry-After`, but `dns_capacity_exceeded` (`503` from the DNS subsystem) currently returns the
-envelope without `Retry-After`. The intended contract is for both capacity responses to carry
-the header. Separately, `413` is implemented by middleware and covered by tests but is
-currently omitted from the generated OpenAPI response map for both inspection routes.
+`Retry-After` is a suggested retry delay, not a guarantee that capacity or rate-limit
+allowance will be available when it elapses. `429` carries the calculated whole-second
+delay; both `503` capacity kinds carry the current one-second capacity hint (§9). `413` is
+declared for both inspection routes in the OpenAPI response contract.
 
 ---
 
@@ -374,10 +373,11 @@ Two independent capacity limits exist, both implemented:
 | DNS subsystem saturation (per process) | `dns_capacity_exceeded` | 503 | Fails fast |
 | Concurrent inspections | `capacity_exceeded` | 503 | Fails fast, never queues |
 
-The intended contract is that both capacity responses carry `Retry-After`. Currently
-`capacity_exceeded` does; `dns_capacity_exceeded` returns the envelope without `Retry-After`
-(implementation gap noted in §7). **No request is queued** in either case: the service refuses
-work rather than accumulating latency, so a frontend always gets an answer it can act on.
+Both capacity responses carry `Retry-After`. The current capacity hint is one second
+(`CONCURRENCY_RETRY_AFTER_SECONDS`), used by both `dns_capacity_exceeded` and
+`capacity_exceeded`. It is a suggested retry delay, not a guarantee that capacity will be
+available when it elapses. **No request is queued** in either case: the service refuses work
+rather than accumulating latency, so a frontend always gets an answer it can act on.
 
 The concurrency limit (default 8) is enforced by `ConcurrencyGuard` in `app/abuse.py`, held
 for the whole request through a FastAPI dependency and released in a `finally` — including
@@ -561,7 +561,7 @@ PR and publishing run. `make integration` owns the stack lifecycle. Full detail:
 | Phase | Scope | Touches |
 |---|---|---|
 | 0 | This document | `docs/` only |
-| 1 | **Implemented.** `/v1/check`, deprecated alias, unified envelopes, OpenAPI response declarations (the generated map currently omits `413`), `Cache-Control`, contract tests | `app/main.py`, `app/errors.py`, tests |
+| 1 | **Implemented.** `/v1/check`, deprecated alias, unified envelopes, OpenAPI response declarations, `Cache-Control`, contract tests | `app/main.py`, `app/errors.py`, tests |
 | 2 | **Implemented.** CORS, body limit, `X-Request-ID`, security headers, `/ready` | `app/main.py`, `app/config.py`, `app/middleware.py`, tests |
 | 3 | **Implemented.** Per-IP rate limit, concurrency guard, `Retry-After` | `app/abuse.py`, `app/config.py`, `app/main.py`, `app/errors.py`, tests |
 | 4 | **Not implemented** — authentication is out of scope (D7) | — |
@@ -586,7 +586,7 @@ previous is reviewed.
 |---|---|---|
 | O2 | Phase 3 default limits | **Completed in Phase 3:** 60/min, burst 10, concurrency 8 (§10). |
 | O3 | Body-size limit | **Completed in Phase 2:** 8 KiB (§12). |
-| O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | **Completed in Phase 1:** declared for both paths. `413` is implemented but currently omitted from the generated response map (known gap, §7). |
+| O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | **Completed in Phase 1:** declared for both paths, `413` was added in Task 2A. |
 | O5 | CORS origin configuration format | **Completed in Phase 2:** `TLS_CHECKER_CORS_ORIGINS`, comma-separated (§11). |
 
 ### Mandatory deployment requirement

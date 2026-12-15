@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import socket
 import time
 from collections.abc import Iterator
@@ -12,9 +13,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import netguard
+from app.abuse import CONCURRENCY_RETRY_AFTER_SECONDS
 from app.checker import CERTIFICATE_ERROR_KINDS, CheckError, CheckResult, ErrorKind
 from app.config import ConfigError, Settings, get_settings
-from app.main import create_app
+from app.main import MAX_BODY_SIZE_BYTES, create_app
 
 
 @pytest.fixture
@@ -306,9 +308,69 @@ def test_openapi_documents_the_envelope_for_every_failure_status(
         responses = spec["paths"][path]["post"]["responses"]
         success = responses["200"]["content"]["application/json"]["schema"]
         assert success["$ref"].endswith("/CheckResponse")
-        for status in ("403", "404", "405", "422", "429", "500", "502", "503", "504"):
+        for status in ("403", "404", "405", "413", "422", "429", "500", "502", "503", "504"):
             ref = responses[status]["content"]["application/json"]["schema"]["$ref"]
             assert ref.endswith("/ErrorEnvelope"), f"{path} {status} documents {ref}"
+        assert str(MAX_BODY_SIZE_BYTES) in responses["413"]["description"]
+        for status in ("429", "503"):
+            header = responses[status]["headers"]["Retry-After"]
+            assert header["schema"]["type"] == "integer"
+            assert header["schema"]["minimum"] == 1
+            assert "suggested retry delay" in header["description"].lower()
+        for status in ("403", "404", "405", "413", "422", "500", "502", "504"):
+            assert "Retry-After" not in responses[status].get("headers", {})
+
+
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
+def test_dns_capacity_exceeded_returns_capacity_retry_after(client: TestClient, path: str) -> None:
+    message = "DNS subsystem at capacity (32 concurrent calls); try again shortly"
+    fake = CheckResult(
+        hostname="example.com",
+        error=CheckError(kind="dns_capacity_exceeded", message=message),
+    )
+    with patch("app.main.check_certificate", return_value=fake):
+        response = client.post(path, json={"hostname": "example.com"})
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": {
+            "kind": "dns_capacity_exceeded",
+            "message": message,
+            "details": None,
+        }
+    }
+    assert response.headers["cache-control"] == "no-store"
+    retry_after = response.headers["retry-after"]
+    assert re.fullmatch(r"[1-9][0-9]*", retry_after)
+    assert retry_after == str(CONCURRENCY_RETRY_AFTER_SECONDS)
+
+
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
+@pytest.mark.parametrize(
+    ("kind", "expected_status"),
+    [
+        ("dns_failure", 502),
+        ("connection_failure", 502),
+        ("dns_timeout", 504),
+        ("connection_timeout", 504),
+        ("tls_timeout", 504),
+    ],
+)
+def test_non_capacity_inspection_failures_omit_retry_after(
+    client: TestClient, path: str, kind: ErrorKind, expected_status: int
+) -> None:
+    message = f"{kind} stub"
+    fake = CheckResult(
+        hostname="example.com",
+        error=CheckError(kind=kind, message=message),
+    )
+    with patch("app.main.check_certificate", return_value=fake):
+        response = client.post(path, json={"hostname": "example.com"})
+
+    assert response.status_code == expected_status
+    assert response.json() == {"error": {"kind": kind, "message": message, "details": None}}
+    assert response.headers["cache-control"] == "no-store"
+    assert "retry-after" not in response.headers
 
 
 def test_openapi_marks_only_the_legacy_path_deprecated(client: TestClient) -> None:

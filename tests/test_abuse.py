@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from unittest.mock import patch
 
@@ -131,12 +132,11 @@ def strict_client() -> Iterator[TestClient]:
         yield client
 
 
-def test_rate_limit_rejection_uses_the_error_envelope(
-    strict_client: TestClient,
-) -> None:
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
+def test_rate_limit_rejection_uses_the_error_envelope(strict_client: TestClient, path: str) -> None:
     with patch("app.main.check_certificate", return_value=VERIFIED):
-        first = strict_client.post("/v1/check", json=PAYLOAD)
-        limited = strict_client.post("/v1/check", json=PAYLOAD)
+        first = strict_client.post(path, json=PAYLOAD)
+        limited = strict_client.post(path, json=PAYLOAD)
 
     assert first.status_code == 200
     assert limited.status_code == 429
@@ -145,6 +145,7 @@ def test_rate_limit_rejection_uses_the_error_envelope(
     }
     # 1 request/minute and a one-token bucket: the wait is a whole minute.
     assert limited.headers["retry-after"] == "60"
+    assert re.fullmatch(r"[1-9][0-9]*", limited.headers["retry-after"])
     # The Phase 1 and Phase 2 guarantees still hold on this response.
     assert limited.headers["cache-control"] == "no-store"
     assert len(limited.headers["x-request-id"]) == 32
@@ -172,12 +173,13 @@ def test_probes_are_not_rate_limited(strict_client: TestClient) -> None:
     assert strict_client.get("/openapi.json").status_code == 200
 
 
-def test_capacity_rejection_uses_the_error_envelope(strict_client: TestClient) -> None:
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
+def test_capacity_rejection_uses_the_error_envelope(strict_client: TestClient, path: str) -> None:
     guard: ConcurrencyGuard = strict_client.app.state.concurrency  # type: ignore[attr-defined]
     assert guard.try_acquire() is True  # stand in for an inspection already running
     try:
         with patch("app.main.check_certificate", return_value=VERIFIED):
-            response = strict_client.post("/v1/check", json=PAYLOAD)
+            response = strict_client.post(path, json=PAYLOAD)
     finally:
         guard.release()
 
@@ -189,6 +191,7 @@ def test_capacity_rejection_uses_the_error_envelope(strict_client: TestClient) -
             "details": None,
         }
     }
+    assert re.fullmatch(r"[1-9][0-9]*", response.headers["retry-after"])
     assert response.headers["retry-after"] == str(CONCURRENCY_RETRY_AFTER_SECONDS)
     assert response.headers["cache-control"] == "no-store"
 

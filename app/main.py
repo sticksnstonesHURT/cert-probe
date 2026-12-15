@@ -74,21 +74,37 @@ def _settings_from_app(request: Request) -> Settings:
 # contract the client parses depends only on `response.ok`. Declaring them here
 # also puts ErrorEnvelope in the OpenAPI components, which is what makes
 # generated clients able to describe a failure at all.
+_RETRY_AFTER_HEADER: dict[str, Any] = {
+    "description": (
+        "Suggested retry delay in whole seconds; a hint, not a guarantee that "
+        "capacity will be available when it elapses."
+    ),
+    "schema": {"type": "integer", "minimum": 1},
+}
 _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     403: {"model": ErrorEnvelope, "description": "Destination rejected by the SSRF policy."},
     404: {"model": ErrorEnvelope, "description": "No such route."},
     405: {"model": ErrorEnvelope, "description": "HTTP method not allowed on this route."},
+    413: {
+        "model": ErrorEnvelope,
+        "description": f"Request body exceeds the {MAX_BODY_SIZE_BYTES}-byte limit.",
+    },
     422: {"model": ErrorEnvelope, "description": "Request body or hostname is invalid."},
     429: {
         "model": ErrorEnvelope,
         "description": "Per-client rate limit exceeded; see Retry-After.",
+        "headers": {"Retry-After": _RETRY_AFTER_HEADER},
     },
     500: {
         "model": ErrorEnvelope,
         "description": "Inspection could not be completed, or an unexpected error occurred.",
     },
     502: {"model": ErrorEnvelope, "description": "DNS resolution or TCP connection failed."},
-    503: {"model": ErrorEnvelope, "description": "DNS or inspection capacity is exhausted."},
+    503: {
+        "model": ErrorEnvelope,
+        "description": "DNS or inspection capacity is exhausted.",
+        "headers": {"Retry-After": _RETRY_AFTER_HEADER},
+    },
     504: {
         "model": ErrorEnvelope,
         "description": "DNS resolution, TCP connect or TLS handshake budget was exhausted.",
@@ -297,10 +313,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.url.path,
         )
         if status_code != 200 and result.error is not None:
+            headers = (
+                {"Retry-After": str(CONCURRENCY_RETRY_AFTER_SECONDS)}
+                if result.error.kind == "dns_capacity_exceeded"
+                else None
+            )
             return envelope_response(
                 status_code,
                 _api_error_kind(result.error.kind),
                 result.error.message,
+                headers=headers,
             )
         # Findings and verified answers both land here: the body is CheckResponse.
         response.headers["Cache-Control"] = "no-store"

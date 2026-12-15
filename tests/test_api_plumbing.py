@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from app.checker import CheckResult
 from app.config import Settings
@@ -125,34 +126,42 @@ def test_request_id_is_logged_with_the_check(
 # --- request body limit ---
 
 
-def test_oversized_body_returns_the_error_envelope(client: TestClient) -> None:
-    payload = b'{"hostname":"example.com","pad":"' + b"x" * (MAX_BODY_SIZE_BYTES + 1) + b'"}'
-    response = client.post(
-        "/v1/check", content=payload, headers={"Content-Type": "application/json"}
-    )
-
+def _assert_payload_too_large(response: Response) -> None:
     assert response.status_code == 413
-    body = response.json()
-    assert set(body) == {"error"}
-    assert body["error"]["kind"] == "payload_too_large"
-    assert body["error"]["details"] is None
+    assert response.json() == {
+        "error": {
+            "kind": "payload_too_large",
+            "message": f"request body must not exceed {MAX_BODY_SIZE_BYTES} bytes",
+            "details": None,
+        }
+    }
     # The 413 is a normal API response, so it carries the same instrumentation.
     assert response.headers["cache-control"] == "no-store"
+    assert "retry-after" not in response.headers
     assert REQUEST_ID_HEADER in response.headers
-    assert response.headers["x-content-type-options"] == "nosniff"
+    for name, value in SECURITY_HEADERS.items():
+        assert response.headers[name] == value
 
 
-def test_chunked_body_over_the_limit_is_rejected(client: TestClient) -> None:
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
+def test_oversized_body_returns_the_error_envelope(client: TestClient, path: str) -> None:
+    payload = b'{"hostname":"example.com","pad":"' + b"x" * (MAX_BODY_SIZE_BYTES + 1) + b'"}'
+    response = client.post(path, content=payload, headers={"Content-Type": "application/json"})
+
+    _assert_payload_too_large(response)
+
+
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
+def test_chunked_body_over_the_limit_is_rejected(client: TestClient, path: str) -> None:
     """No Content-Length, so the limit must be enforced while streaming."""
     chunk = b"x" * (MAX_BODY_SIZE_BYTES // 2 + 1)
     response = client.post(
-        "/v1/check",
+        path,
         content=iter([chunk, chunk, chunk, chunk]),
         headers={"Content-Type": "application/json"},
     )
 
-    assert response.status_code == 413
-    assert response.json()["error"]["kind"] == "payload_too_large"
+    _assert_payload_too_large(response)
 
 
 def test_body_within_the_limit_reaches_the_route(client: TestClient) -> None:
@@ -180,6 +189,7 @@ def test_ready_reports_draining_once_shutdown_starts(client: TestClient) -> None
 
     assert response.status_code == 503
     assert response.json() == {"status": "draining"}
+    assert "retry-after" not in response.headers
 
 
 def test_health_is_unchanged(client: TestClient) -> None:
