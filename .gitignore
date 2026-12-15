@@ -31,3 +31,6 @@ htmlcov/
 .idea/
 
 tests/fixture/certs/
+
+# Local Docker Compose overrides
+compose.override.yaml
