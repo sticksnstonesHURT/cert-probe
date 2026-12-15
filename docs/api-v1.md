@@ -85,7 +85,9 @@ answer**, not a failure of the request.
 `/health` and `/ready` are deliberately unversioned: they are infrastructure probes, and
 their contract is a status code plus a one-field body (`{"status": ...}`). They are the one
 place that does **not** use the error envelope, because a probe answer must stay trivial to
-parse; `/ready` returns `503` with `{"status": "draining"}` while shutting down.
+parse; `/ready` returns `503` with `{"status": "draining"}` while shutting down. The
+draining `503` response is explicitly declared in the OpenAPI `/ready` operation with an
+inline schema; it is not an `ErrorEnvelope` and carries no `Retry-After`.
 
 Only `POST` is accepted on the inspection endpoints; other methods return `405` in the
 standard error envelope.
@@ -345,7 +347,7 @@ status and `error.kind` for machine decisions.
    has `verified: false` and a populated `error` even though the inspection succeeded.
 3. Once all target servers support v1, switch to `/v1/check` and parse non-2xx
    inspection responses as `ErrorEnvelope`. Retain legacy handling while rollback
-   to v0.3.1 remains possible. Account for new 413, 429 and capacity responses (§7).
+   to v0.3.1 remains possible. Account for 400 body-parse, 413, 429 and capacity responses (§7).
 
 
 ---
@@ -355,6 +357,7 @@ status and `error.kind` for machine decisions.
 | Status | Kind | Body | Retryable | Notes |
 |---|---|---|---|---|
 | `200` | — | `CheckResponse` | — | Verified, or a certificate finding |
+| `400` | `http_error` | envelope | no | Request body could not be parsed; distinct from `422` validation |
 | `403` | `blocked_destination` | envelope | no | SSRF policy; permanent for this hostname |
 | `404` | `not_found` | envelope | no | |
 | `405` | `method_not_allowed` | envelope | no | |
@@ -365,6 +368,10 @@ status and `error.kind` for machine decisions.
 | `502` | `dns_failure` / `connection_failure` | envelope | yes | Upstream problem |
 | `503` | `dns_capacity_exceeded` / `capacity_exceeded` | envelope | yes | `Retry-After` present (current 1-second capacity hint) |
 | `504` | `dns_timeout` / `connection_timeout` / `tls_timeout` | envelope | yes | |
+
+`400` (`http_error`) is the request-body parsing failure path and is distinct from `422`
+(`validation_error`) for JSON syntax and request-validation failures. Both use
+`ErrorEnvelope`; `400` has `details: null`, while `422` carries validation details.
 
 A finding is never retried; a `502`/`503`/`504` may be.
 
@@ -594,6 +601,37 @@ These must not change in the v1 contract:
 `TLS_CHECKER_ENABLE_DOCS=1` opts in; any other non-empty value is a `ConfigError`. The
 OpenAPI schema stays available in production so tooling and contract tests can consume it,
 while the interactive pages are not exposed by default.
+
+### Canonical OpenAPI snapshot
+
+The running service generates `/openapi.json` dynamically from FastAPI. A separate
+version-controlled canonical snapshot is committed at [docs/openapi.json](openapi.json) for
+review and regression tests.
+
+Regenerate it from the repository root with:
+
+```bash
+make openapi
+```
+
+`make openapi` constructs a fresh application with explicit default `Settings`, scrubs
+inherited `TLS_CHECKER_*` variables in that dedicated generator process, serializes the
+schema deterministically and replaces the snapshot atomically. The test suite compares the
+generated schema byte-for-byte against the committed snapshot under a strict comparison
+policy and never regenerates the artifact during verification.
+
+For an intentional contract change:
+
+1. Make the intended contract change in application declarations or approved metadata.
+2. Regenerate the snapshot with `make openapi`.
+3. Review the generated diff.
+4. Run the regression tests.
+5. Include the reviewed generated artifact in the same change.
+
+Do not edit `docs/openapi.json` manually. Regenerate after dependency upgrades and after any
+version-only bump; a pure version bump with unchanged dependencies should change only
+`info.version`, and unexpected schema changes require review before release. A regenerated
+snapshot that passes its tests does not by itself establish backwards compatibility.
 
 ---
 

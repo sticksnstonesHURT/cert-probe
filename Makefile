@@ -35,7 +35,7 @@ IT_PROXY_URL ?= http://127.0.0.1:8080
 # CI builds the image from the shared GHA cache and sets this to skip a second build.
 IT_IMAGE_PREPARED ?=
 
-.PHONY: help check format test build rebuild up down restart ps logs shell \
+.PHONY: help check format test openapi build rebuild up down restart ps logs shell \
         stats inspect smoke smoke-full verify integration integration-down \
         clean nuke
 
@@ -51,6 +51,7 @@ help:
 >@echo "  make check        Lint, type-check, run tests"
 >@echo "  make format       Auto-format (ruff format + ruff check --fix)"
 >@echo "  make test         Run test suite only (excludes live tests)"
+>@echo "  make openapi      Regenerate canonical OpenAPI snapshot (docs/openapi.json)"
 >@echo ""
 >@echo "Image:"
 >@echo "  make build        Build container image (cached)"
@@ -98,6 +99,9 @@ format:
 
 test:
 >uv run pytest -q
+
+openapi:
+>uv run --locked python -m tools.openapi_snapshot
 
 # ---------------------------------------------------------------------------
 # Image
