@@ -132,7 +132,7 @@ class ErrorBody(BaseModel):
 
 
 class ErrorEnvelope(BaseModel):
-    """Top-level error response shape for non-/check errors."""
+    """Top-level error response for API failures, including non-2xx inspection responses."""
 
     model_config = ConfigDict(frozen=True)
 

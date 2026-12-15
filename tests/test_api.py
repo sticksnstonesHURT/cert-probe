@@ -443,7 +443,19 @@ def test_openapi_documents_the_envelope_for_every_failure_status(
         responses = spec["paths"][path]["post"]["responses"]
         success = responses["200"]["content"]["application/json"]["schema"]
         assert success["$ref"].endswith("/CheckResponse")
-        for status in ("403", "404", "405", "413", "422", "429", "500", "502", "503", "504"):
+        for status in (
+            "400",
+            "403",
+            "404",
+            "405",
+            "413",
+            "422",
+            "429",
+            "500",
+            "502",
+            "503",
+            "504",
+        ):
             ref = responses[status]["content"]["application/json"]["schema"]["$ref"]
             assert ref.endswith("/ErrorEnvelope"), f"{path} {status} documents {ref}"
         assert str(MAX_BODY_SIZE_BYTES) in responses["413"]["description"]
@@ -452,8 +464,30 @@ def test_openapi_documents_the_envelope_for_every_failure_status(
             assert header["schema"]["type"] == "integer"
             assert header["schema"]["minimum"] == 1
             assert "suggested retry delay" in header["description"].lower()
-        for status in ("403", "404", "405", "413", "422", "500", "502", "504"):
+        for status in ("400", "403", "404", "405", "413", "422", "500", "502", "504"):
             assert "Retry-After" not in responses[status].get("headers", {})
+
+
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
+def test_invalidly_encoded_json_body_returns_400_http_error(client: TestClient, path: str) -> None:
+    with patch("app.main.check_certificate") as mock_check:
+        response = client.post(
+            path,
+            content=b"\xff",
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": {
+            "kind": "http_error",
+            "message": "request failed",
+            "details": None,
+        }
+    }
+    assert response.headers.get_list("cache-control") == ["no-store"]
+    assert response.headers.get_list("retry-after") == []
+    assert mock_check.call_count == 0
 
 
 @pytest.mark.parametrize("path", ["/v1/check", "/check"])

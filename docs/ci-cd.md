@@ -340,17 +340,35 @@ Two consequences worth remembering:
    to the same number without the leading `v`.
 2. Run `uv lock` **even for a version-only bump**. The editable `cert-probe` entry
    in `uv.lock` records the project version. Review its diff for the expected
-   metadata change and investigate unrelated dependency changes.
+   metadata change and investigate unrelated dependency changes. Then regenerate
+   the canonical OpenAPI snapshot so `info.version` matches the new version. Do not
+   edit `docs/openapi.json` manually. For a pure version bump with unchanged
+   dependencies, the expected snapshot difference is limited to `info.version`;
+   unexpected schema changes require review before release.
 
 ```bash
 uv lock
-git diff -- pyproject.toml app/version.py uv.lock
+
+make openapi
+
+git diff -- \
+  app/version.py \
+  pyproject.toml \
+  uv.lock \
+  docs/openapi.json
+
 uv lock --check
+
+uv run pytest -q \
+  tests/test_app_version.py \
+  tests/test_openapi.py
+
 make check
 make integration
 ```
 
-3. Include all three files in the release preparation commit. Document client
+3. Include all four files (`app/version.py`, `pyproject.toml`, `uv.lock` and
+   `docs/openapi.json`) in the release preparation commit. Document client
    compatibility changes in the release notes. For the first v1 release, include
    the [failure-body migration](api-v1.md#migrating-from-v031).
 4. After the commit reaches `main`, wait for **Publish** to succeed for that exact

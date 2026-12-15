@@ -84,6 +84,7 @@ _RETRY_AFTER_HEADER: dict[str, Any] = {
     "schema": {"type": "integer", "minimum": 1},
 }
 _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {"model": ErrorEnvelope, "description": "Request body could not be parsed."},
     403: {"model": ErrorEnvelope, "description": "Destination rejected by the SSRF policy."},
     404: {"model": ErrorEnvelope, "description": "No such route."},
     405: {"model": ErrorEnvelope, "description": "HTTP method not allowed on this route."},
@@ -250,7 +251,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @api.get("/ready")
+    @api.get(
+        "/ready",
+        responses={
+            503: {
+                "description": "Application is draining and is not ready to serve requests.",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {"status": {"type": "string", "enum": ["draining"]}},
+                            "required": ["status"],
+                            "additionalProperties": False,
+                        }
+                    }
+                },
+            }
+        },
+    )
     def ready(request: Request, response: Response) -> dict[str, str]:
         """Readiness probe: started and not draining.
 
