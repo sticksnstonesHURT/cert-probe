@@ -3,7 +3,11 @@
 **Status: implemented.** Phases 1–3 and 5 are in place; Phase 4 (authentication) is out of
 scope by decision. This document describes the running service, not intentions.
 
-Contract version: **v1** · Written against application version `0.3.1`.
+**Contract v1 applies to `main`.** The published [v0.3.1 release](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.3.1)
+predates this contract. It serves `POST /check` and `GET /health` without the v1 route,
+readiness probe or inspection limits. Both revisions report application version
+`0.3.1`. Identify the deployed build by revision or inspect `/openapi.json` for
+`/v1/check`. See [Migrating from v0.3.1](#migrating-from-v031).
 
 Related: `docs/cli.md` (CLI contract), `docs/ci-cd.md` (pipelines), README (operations).
 
@@ -21,8 +25,10 @@ Two supported usage paths:
 | CLI (`probe`) | Users inspecting certificates locally | Direct call to the shared engine, no HTTP |
 | Web application | The Cert Probe frontend | HTTPS to this API through a reverse proxy |
 
-Both call the same inspection engine (`app/checker.py`), so the two can never disagree
-about a certificate.
+Both call the same inspection engine (`app/checker.py`) and shared `CheckResponse` mapping,
+but they run in different environments: system trust stores, DNS resolvers, timing, CLI
+options such as `--port` and `--allow-private`, and the API's fixed destination policy and
+port can lead to different results.
 
 ### Deployment assumptions
 
@@ -222,8 +228,9 @@ endpoint (§6.4). Every failure now uses one shape.
 
 `details` entries: `{loc: [str|int], type: str, msg: str}`.
 
-The envelope does **not** echo the hostname. The client supplied it, and on every failure
-path the certificate fields would be `null` anyway, so nothing is lost by omitting them.
+The envelope has no dedicated `hostname` field; the only top-level field is `error`. The
+human-readable `error.message` may still contain the hostname or resolved addresses — for
+example the `blocked_destination` message includes both — and is not a stable parsing input.
 
 ### 6.2 `error.kind` taxonomy
 
@@ -272,15 +279,18 @@ so `app/checker.py` is not touched.
            "details": [{"loc": ["body", "hostname"], "type": "value_error",
                         "msg": "hostname must be a DNS name, not an IP literal; IP addresses have no SNI and require a separate certificate-matching path"}]}}
 
-// 429 (Phase 3)
-{"error": {"kind": "rate_limited", "message": "rate limit exceeded", "details": null}}
+// 429
+{"error": {"kind": "rate_limited", "message": "too many requests", "details": null}}
 ```
 
-### 6.4 Before and after Phase 1
+### 6.4 Failure body compatibility
 
-Measured against the running application before the change:
+#### Migrating from v0.3.1
 
-| Case | Status | Body before Phase 1 | Body now |
+The deprecated alias preserves the path. **Its failure body changes on upgrade.**
+On `main`, both inspection routes use the same contract.
+
+| Case | Status | v0.3.1 `/check` | `main` (both paths) |
 |---|---|---|---|
 | Certificate finding | 200 | `CheckResponse` | unchanged |
 | `blocked_destination` | 403 | `CheckResponse` | `ErrorEnvelope` |
@@ -288,9 +298,19 @@ Measured against the running application before the change:
 | `unknown_error` | 500 | `CheckResponse` | `ErrorEnvelope` |
 | Validation, 404, 405, unhandled | 422 / 404 / 405 / 500 | `ErrorEnvelope` | unchanged |
 
-Both current shapes have a top-level `error` key but with different schemas, so a client
-cannot type a single response model. After Phase 1 the rule is simply: **`response.ok`
-decides which of two models to parse.**
+For example, a blocked destination still returns HTTP 403. A v0.3.1 client that reads
+`hostname` or `verified` from that response must stop requiring those fields. On `main`
+the only top-level field is `error`, containing `kind`, `message` and `details`.
+
+1. Before upgrading the server, let the client accept both failure shapes on `/check`.
+   Use HTTP status to distinguish failures from answers. For failures read `error.kind`
+   and tolerate missing `details` on older builds.
+2. Keep parsing HTTP 200 as `CheckResponse`. A certificate finding such as `expired`
+   has `verified: false` and a populated `error` even though the inspection succeeded.
+3. Once all target servers support v1, switch to `/v1/check` and parse non-2xx
+   inspection responses as `ErrorEnvelope`. Retain legacy handling while rollback
+   to v0.3.1 remains possible. Account for new 413, 429 and capacity responses (§7).
+
 
 ---
 
@@ -307,10 +327,16 @@ decides which of two models to parse.**
 | `429` | `rate_limited` | envelope | yes | `Retry-After` present |
 | `500` | `unknown_error` / `internal_error` | envelope | maybe | Message never leaks internals |
 | `502` | `dns_failure` / `connection_failure` | envelope | yes | Upstream problem |
-| `503` | `dns_capacity_exceeded` / `capacity_exceeded` | envelope | yes | `Retry-After` present |
+| `503` | `dns_capacity_exceeded` / `capacity_exceeded` | envelope | yes | `Retry-After` currently present for `capacity_exceeded`; intended for both (§9 note) |
 | `504` | `dns_timeout` / `connection_timeout` / `tls_timeout` | envelope | yes | |
 
 A finding is never retried; a `502`/`503`/`504` may be.
+
+Current implementation gap: `capacity_exceeded` (`503` from the concurrency guard) includes
+`Retry-After`, but `dns_capacity_exceeded` (`503` from the DNS subsystem) currently returns the
+envelope without `Retry-After`. The intended contract is for both capacity responses to carry
+the header. Separately, `413` is implemented by middleware and covered by tests but is
+currently omitted from the generated OpenAPI response map for both inspection routes.
 
 ---
 
@@ -322,7 +348,7 @@ the frontend is written against `/v1/check`.
 
 Implemented in Phase 1:
 
-- - Deprecation is expressed in the OpenAPI document only: the operation is marked
+- Deprecation is expressed in the OpenAPI document only: the operation is marked
   `deprecated: true` with a description pointing at `/v1/check`. No `Deprecation`
   response header is sent. No `Sunset` header is sent because the removal date is
   undecided (item O1).
@@ -348,7 +374,9 @@ Two independent capacity limits exist, both implemented:
 | DNS subsystem saturation (per process) | `dns_capacity_exceeded` | 503 | Fails fast |
 | Concurrent inspections | `capacity_exceeded` | 503 | Fails fast, never queues |
 
-Both return `Retry-After`. **No request is queued** in either case: the service refuses
+The intended contract is that both capacity responses carry `Retry-After`. Currently
+`capacity_exceeded` does; `dns_capacity_exceeded` returns the envelope without `Retry-After`
+(implementation gap noted in §7). **No request is queued** in either case: the service refuses
 work rather than accumulating latency, so a frontend always gets an answer it can act on.
 
 The concurrency limit (default 8) is enforced by `ConcurrencyGuard` in `app/abuse.py`, held
@@ -425,7 +453,9 @@ process**:
 - `allow_credentials` is **false**: there are no cookies or credentials (D7).
 - Preflight responses cached with `Access-Control-Max-Age: 600`.
 
-CORS is the outermost layer, so its headers also reach `413` and error responses.
+CORS is the outermost layer, so its headers also reach `413` and application-handled error
+responses; an unhandled exception answered by the outer server-error handler may not carry
+them (current implementation gap).
 
 One deliberate exception to the envelope contract: Starlette rejects a preflight from a
 non-allowed origin itself, with a plain-text `400` and no CORS headers. A browser surfaces
@@ -448,13 +478,20 @@ split-origin staging deployment.
   application's own middleware and answers with plain text, so the body would not match the
   contract and would carry no headers. The limit also counts bytes as they arrive, so a
   chunked upload without `Content-Length` cannot bypass it.
-- **`X-Request-ID`:** always present on the response. A client-supplied value is echoed only
-  when it matches `[A-Za-z0-9._-]{1,128}`; anything else is replaced by a generated UUID4, and
-  the value is written to the per-request log line. Bounding and restricting the value is what
-  prevents log injection.
+- **`X-Request-ID`:** present on normal application and middleware-handled responses,
+  including probes and `413`. A client-supplied value is echoed only when the whole value
+  matches `[A-Za-z0-9._-]{1,128}`; anything else is replaced by a generated UUID4, and the
+  value is written to the application inspection summary line for requests that reach the
+  check handler. Responses short-circuited before the request-context middleware (such as a
+  CORS preflight) and an unhandled-exception `500` answered by the outer server-error handler
+  may omit this header (current implementation gap). Bounding and restricting the value
+  prevents log injection; the accepted character set still lets a client choose the
+  correlation ID.
 - **Security headers:** `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
-  `X-Frame-Options: DENY`, on every API response including probes. HSTS and any CSP belong at
-  the reverse proxy.
+  `X-Frame-Options: DENY`, applied by `RequestContextMiddleware` to responses passing through
+  it, including probes and `413`. Responses short-circuited before it or produced by the outer
+  server-error handler for unexpected exceptions may omit them (current implementation gap).
+  HSTS and any CSP belong at the reverse proxy.
 - **`Cache-Control: no-store`** on inspection responses (Phase 1). Certificate state is
   time-sensitive; a cached `200` would be actively misleading.
 
@@ -462,7 +499,7 @@ split-origin staging deployment.
 
 ## 13. Preserved invariants
 
-These must not change in any phase of this milestone:
+These must not change in the v1 contract:
 
 1. Certificate findings are `200` with `verified: false` (D5).
 2. Tri-state semantics: `null` is never collapsed to `false`.
@@ -524,7 +561,7 @@ PR and publishing run. `make integration` owns the stack lifecycle. Full detail:
 | Phase | Scope | Touches |
 |---|---|---|
 | 0 | This document | `docs/` only |
-| 1 | **Implemented.** `/v1/check`, deprecated alias, unified envelopes, OpenAPI completeness, `Cache-Control`, contract tests | `app/main.py`, `app/errors.py`, tests |
+| 1 | **Implemented.** `/v1/check`, deprecated alias, unified envelopes, OpenAPI response declarations (the generated map currently omits `413`), `Cache-Control`, contract tests | `app/main.py`, `app/errors.py`, tests |
 | 2 | **Implemented.** CORS, body limit, `X-Request-ID`, security headers, `/ready` | `app/main.py`, `app/config.py`, `app/middleware.py`, tests |
 | 3 | **Implemented.** Per-IP rate limit, concurrency guard, `Retry-After` | `app/abuse.py`, `app/config.py`, `app/main.py`, `app/errors.py`, tests |
 | 4 | **Not implemented** — authentication is out of scope (D7) | — |
@@ -535,15 +572,24 @@ previous is reviewed.
 
 ---
 
-## 17. Open items needing a decision
+## 17. Open items, completed decisions and deployment requirements
 
-| # | Question | Proposal |
+### Open product decision
+
+| # | Question | Status |
 |---|---|---|
-| O1 | Removal date for `/check` | Not set; removal requires a separate decision |
-| O2 | Phase 3 default limits | **Done in Phase 3** — 60/min, burst 10, concurrency 8 |
-| O3 | Body-size limit | **Done in Phase 2** — 8 KiB |
-| O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | **Done in Phase 1** — declared for both paths |
-| O5 | CORS origin configuration format | **Done in Phase 2** — `TLS_CHECKER_CORS_ORIGINS`, comma-separated |
+| O1 | Removal date for `/check` | **Open.** Not set; removal requires a separate decision. No `Sunset` header is sent (§8). |
+
+### Completed decisions
+
+| # | Decision | Outcome |
+|---|---|---|
+| O2 | Phase 3 default limits | **Completed in Phase 3:** 60/min, burst 10, concurrency 8 (§10). |
+| O3 | Body-size limit | **Completed in Phase 2:** 8 KiB (§12). |
+| O4 | Should `/v1/check` document `403`/`502`/`503`/`504`/`500` in OpenAPI explicitly | **Completed in Phase 1:** declared for both paths. `413` is implemented but currently omitted from the generated response map (known gap, §7). |
+| O5 | CORS origin configuration format | **Completed in Phase 2:** `TLS_CHECKER_CORS_ORIGINS`, comma-separated (§11). |
+
+### Mandatory deployment requirement
 
 **O6 — deployment requirement, not optional:** `--proxy-headers` with a specific
 `--forwarded-allow-ips` value (§10). Without it, per-IP rate limiting behind the reverse
@@ -555,8 +601,10 @@ forge their IP.
 ## 18. Configuration reference
 
 All configuration is environment-only: there is **no configuration file** for the service,
-and the CLI has none either (`docs/cli.md` §5.2). Invalid values abort startup with a
-`ConfigError` rather than falling back to a default — the same rule for the API and the CLI.
+and the CLI has none either (`docs/cli.md` §5.2). Invalid configuration values fail closed
+rather than falling back to a default: settings validation raises `ConfigError` (and the CLI
+exits `2` for the same `Settings` validation), while an invalid `TLS_CHECKER_LOG_LEVEL`
+fails during lifespan startup (`app/logging.py`).
 
 | Variable | Default | Range / notes |
 |---|---|---|
@@ -580,5 +628,8 @@ without `TEST_MODE=1` is a `ConfigError`, and `TEST_MODE=1` requires both the fi
 hostname and an RFC1918 fixture IP. They exist for the fixture overlay and the integration
 suite only.
 
-The upper bounds on the three abuse controls are defensive: a typo such as `600` instead of
-`60` fails at startup rather than silently configuring an effectively unlimited control.
+The upper bounds on the three abuse controls are defensive: out-of-range values such as
+`100001` for `TLS_CHECKER_RATE_LIMIT_PER_MINUTE`, `10001` for `TLS_CHECKER_RATE_LIMIT_BURST`
+or `1001` for `TLS_CHECKER_MAX_CONCURRENT_INSPECTIONS` fail at startup rather than silently
+configuring an effectively unlimited control. A per-minute value of `600` is within the
+documented range and is accepted.

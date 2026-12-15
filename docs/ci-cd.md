@@ -10,6 +10,21 @@ workflow files are the source of truth and a hash here only rots.
 
 ---
 
+## Release history
+
+The latest published release is [v0.3.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.3.1)
+(`28b7ddf`). It predates [API v1 on main](api-v1.md#migrating-from-v031).
+A push to `main` can publish newer functionality without moving `latest`.
+
+The annotated tag `v0.3.0` (`a2f1f5e`) remains in Git without a GitHub Release.
+[Release run 3](https://github.com/sticksnstonesHURT/cert-probe/actions/runs/46178606103)
+built the CLI archives but failed before image promotion. Version validation read
+`APP_VERSION` from `app/main.py` after the literal had moved to `app/version.py`.
+Commit `bc44f5b` corrected the lookup and added a regression test.
+[Release run 4](https://github.com/sticksnstonesHURT/cert-probe/actions/runs/46181016421)
+published v0.3.1 with both CLI archives and `SHA256SUMS`. Preserve the protected
+v0.3.0 tag and use a fresh version for future releases.
+
 ## 1. The short version
 
 | What you do | What runs | What ends up in GHCR |
@@ -320,43 +335,43 @@ Two consequences worth remembering:
 
 ## 11. Cutting a release
 
-```bash
-# 1. bump the version in both places
-#    pyproject.toml        version = "X.Y.Z"
-#    app/version.py        APP_VERSION = "X.Y.Z"
-uv lock                       # if dependencies changed
-make check                    # must be green
-make integration              # recommended: what the integration job will run
-
-# 2. commit and push
-git add pyproject.toml app/version.py uv.lock
-git commit -m "release: prepare vX.Y.Z"
-git push
-
-# 3. WAIT for the Publish run to finish (it creates sha-<short>)
-
-# 4. annotated tag, then push it
-git tag -a vX.Y.Z -m "vX.Y.Z"
-git push origin vX.Y.Z
-```
-
-Step 3 is not optional. 
-
-The release promotes an index that must already exist; tagging  earlier fails with `no published index for commit <short>`.
-<br>
-
-Verify afterwards:
+1. Choose an unused stable `X.Y.Z`. Check Git tags as well as GitHub Releases.
+   Set `project.version` in `pyproject.toml` and `APP_VERSION` in `app/version.py`
+   to the same number without the leading `v`.
+2. Run `uv lock` **even for a version-only bump**. The editable `cert-probe` entry
+   in `uv.lock` records the project version. Review its diff for the expected
+   metadata change and investigate unrelated dependency changes.
 
 ```bash
-docker buildx imagetools inspect ghcr.io/OWNER/cert-probe:X.Y.Z
-docker buildx imagetools inspect ghcr.io/OWNER/cert-probe:latest --format '{{.Manifest.Digest}}'
-gh release view vX.Y.Z
-gh release view vX.Y.Z --json assets --jq '.assets[].name'
+uv lock
+git diff -- pyproject.toml app/version.py uv.lock
+uv lock --check
+make check
+make integration
 ```
 
-`X.Y.Z`, `X.Y` and `latest` must report one index digest, listing `linux/amd64` and
-`linux/arm64` with the same child digests as `sha-<short>`. The asset list must show two
-`cert-probe-<version>-linux-<arch>.tar.gz` archives and `SHA256SUMS`.
+3. Include all three files in the release preparation commit. Document client
+   compatibility changes in the release notes. For the first v1 release, include
+   the [failure-body migration](api-v1.md#migrating-from-v031).
+4. After the commit reaches `main`, wait for **Publish** to succeed for that exact
+   commit. Confirm the `sha-<short>` index exists for its first seven SHA characters
+   and includes both platforms before creating and pushing the annotated `vX.Y.Z`
+   tag on that commit. Release promotes the existing index children.
+5. After **Release** succeeds, enter the version and resolve the tagged commit
+   in Bash and check the published artifacts.
+
+```bash
+read -rp 'Release version (X.Y.Z): ' version
+commit=$(git rev-parse --verify "refs/tags/v${version}^{commit}") || exit 1
+image=ghcr.io/sticksnstoneshurt/cert-probe
+docker buildx imagetools inspect "$image:sha-${commit:0:7}"
+docker buildx imagetools inspect "$image:$version"
+gh release view "v$version" --json assets --jq '.assets[].name'
+```
+
+Compare the `linux/amd64` and `linux/arm64` child digests with the source index by
+platform. Inspect each alias eligible under §8 the same way. Tags created together
+must share an index digest. Expect both versioned Linux archives and `SHA256SUMS`.
 
 ---
 

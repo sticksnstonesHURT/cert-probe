@@ -2,9 +2,21 @@
 
 A small, security-conscious tool that inspects the TLS certificate of a hostname and reports whether it would verify.
 
-It is available two ways: an HTTP API (Docker) and a standalone Linux binary called `probe`. Both call the same inspection engine, so they cannot disagree about a certificate.
+It is available two ways: an HTTP API (Docker) and a standalone Linux binary called `probe`. Both call the same inspection engine, so certificate inspection logic is shared, but they run in different environments: system trust stores, DNS resolvers, timing, CLI options such as `--port` and `--allow-private`, and API destination policy can lead to different outcomes.
 
-`v0.2.0` · Python 3.12
+Python 3.12 · Latest published release [v0.3.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.3.1)
+
+**The API examples below target a build from `main`.** Both builds report `0.3.1`,
+so check the image tag or source revision before choosing an endpoint.
+
+| Build | Inspection routes | Availability |
+|---|---|---|
+| Published `v0.3.1` (image `0.3.1`) | `POST /check` | `/health` only for probes |
+| Current `main` | `POST /v1/check` and deprecated `POST /check` | Adds `/ready`, request size limits, per-IP rate limiting and inspection concurrency limits |
+
+Upgrading changes some failure bodies even for callers that keep using `/check`.
+See the [client migration guide](docs/api-v1.md#migrating-from-v031) and
+[release history](docs/ci-cd.md#release-history).
 
 > Formerly named TLS Checker. Records in `docs/` retain the original image tags, container names and CA common name because they are transcripts of runs performed under that name.
 
@@ -12,7 +24,7 @@ It is available two ways: an HTTP API (Docker) and a standalone Linux binary cal
 
 ## What it does
 
-`POST /check` takes one DNS hostname and answers a single question: if a client connected to this hostname over TLS right now, would the certificate verify?
+`POST /v1/check` takes one DNS hostname and answers a single question: if a client connected to this hostname over TLS right now, would the certificate verify?
 
 The service resolves the hostname once, refuses to connect to anything that is not globally routable, connects to the address it already validated, performs a TLS handshake with full chain and hostname verification, and returns the certificate details. 
 
@@ -33,7 +45,7 @@ flowchart TD
 ```
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/check \
+curl -s -X POST http://127.0.0.1:8000/v1/check \
   -H 'Content-Type: application/json' \
   -d '{"hostname":"example.com"}'
 ```
@@ -83,7 +95,7 @@ Returning to this project after a while? Start here.
 Docker Engine with the Compose plugin. 
 `uv` is only needed for local Python work and for generating test certificates.
 
-To inspect a hostname without Docker or Python, use the standalone [`probe` binary](#command-line-interface) instead.
+To inspect a hostname without Docker or Python, install the standalone [`probe` binary](docs/cli.md#installation) instead.
 <br>
 
 From the project directory:
@@ -91,7 +103,7 @@ From the project directory:
 ```bash
 docker compose up -d --build
 curl -s http://127.0.0.1:8000/health
-curl -s -X POST http://127.0.0.1:8000/check \
+curl -s -X POST http://127.0.0.1:8000/v1/check \
   -H 'Content-Type: application/json' \
   -d '{"hostname":"example.com"}'
 docker compose down
@@ -126,7 +138,7 @@ Use `/health` for liveness restarts and `/ready` to drain a proxy before stoppin
 
 ### `POST /v1/check`
 
-Canonical inspection endpoint. `POST /check` remains as a deprecated alias with identical
+Canonical inspection endpoint on `main`. `POST /check` remains as a deprecated alias with identical
 behaviour, marked deprecated in the OpenAPI document.
 
 Request body:
@@ -145,7 +157,7 @@ Validation failures return `422` with the error envelope described below.
 ### Response semantics
 
 A certificate finding is a successful answer, so it returns `200` with a `CheckResponse` body. 
-Every non-2xx response uses the error envelope described below, so a client can choose what
+On `main`, inspection failures use the error envelope described below, so a client can choose what
 to parse from `response.ok` alone.
 
 Certificate answers:
@@ -164,9 +176,12 @@ Failures — `CheckResponse` fields are absent, the body is the envelope:
 | Condition | HTTP | `error.kind` |
 |---|---|---|
 | Destination blocked by policy | 403 | `blocked_destination` |
+| Request body exceeds 8 KiB | 413 | `payload_too_large` |
+| Rate limit exceeded | 429 | `rate_limited` |
 | DNS failure | 502 | `dns_failure` |
 | DNS timeout | 504 | `dns_timeout` |
 | DNS capacity exhausted | 503 | `dns_capacity_exceeded` |
+| Inspection concurrency limit reached | 503 | `capacity_exceeded` |
 | Connection failure | 502 | `connection_failure` |
 | Connection timeout | 504 | `connection_timeout` |
 | TLS handshake timeout | 504 | `tls_timeout` |
@@ -202,8 +217,8 @@ certificate finding:
 }
 ```
 
-`kind` is one of `validation_error` (422), `not_found` (404), `method_not_allowed` (405), `http_error` (other HTTP errors) or `internal_error` (500) for request-level problems, and one of the inspection kinds listed above for failures that prevented an answer. 
-Only validation errors carry `details`.
+`kind` is one of `validation_error` (422), `not_found` (404), `method_not_allowed` (405), `payload_too_large` (413), `rate_limited` (429), `capacity_exceeded` (503), `http_error` (other HTTP errors) or `internal_error` (500) for request-level problems, and one of the inspection kinds listed above for failures that prevented an answer.
+Only validation errors carry `details`. The envelope has no dedicated hostname field; human-readable `error.message` values may contain the hostname or resolved addresses.
 
 Inspection responses carry `Cache-Control: no-store`, because certificate state is
 time-sensitive.
@@ -217,54 +232,46 @@ Like the API itself, anything exposed here is unauthenticated.
 
 ## Command-line interface
 
-The `probe` binary inspects one hostname locally. It calls the same engine as the API — there is no second TLS implementation and no HTTP request to the service — and it is a standalone Linux executable, so **Python is not required** on the machine that runs it.
+The `probe` binary inspects one hostname locally. It calls the same engine as the API — there is no second TLS implementation and no HTTP request to the service — and it is a standalone Linux directory bundle, so **Python is not required** on the machine that runs it.
 
 ### Install
 
-Download the archive for your architecture from the [Releases](https://github.com/sticksnstonesHURT/cert-probe/releases) page:
+`probe` ships as a PyInstaller directory bundle: each release archive contains a `probe/`
+directory with the executable and its `_internal/` libraries, which must stay together.
+Install the whole directory under a versioned path and symlink its launcher onto `PATH`; no
+root access or system-wide installation is needed.
 
-| Architecture | Asset |
-|---|---|
-| Linux AMD64 (x86_64) | `cert-probe-<version>-linux-amd64.tar.gz` |
-| Linux ARM64 (aarch64) | `cert-probe-<version>-linux-arm64.tar.gz` |
+The complete checksum-verified procedure — including the published `0.3.1` release assets
+(tag `v0.3.1`), verification, upgrade, rollback and removal — is in
+[docs/cli.md § Installation](docs/cli.md#installation). The example installs
+`~/.local/opt/cert-probe/0.3.1/probe/` and links `~/.local/bin/probe` to its launcher;
+`~/.local/bin` must be on `PATH`. The installation snippets require `bash`, `awk`, `curl`,
+`tar` and GNU coreutils; details are in the guide.
 
-Each release also publishes `SHA256SUMS`, covering both archives. The CLI archives are attached from the first release that includes them; a release page without `cert-probe-*-linux-*.tar.gz` assets predates the CLI.
-
-The asset names carry the product name (`cert-probe`); each archive contains a directory named after the command (`probe/`).
+After installation:
 
 ```bash
-version=<version>   # the tag from the Releases page, without the leading "v"
-arch=amd64          # or arm64
-
-curl -LO "https://github.com/sticksnstonesHURT/cert-probe/releases/download/v${version}/cert-probe-${version}-linux-${arch}.tar.gz"
-curl -LO "https://github.com/sticksnstonesHURT/cert-probe/releases/download/v${version}/SHA256SUMS"
-
-sha256sum --check --ignore-missing SHA256SUMS
-tar xzf "cert-probe-${version}-linux-${arch}.tar.gz"
-sudo install -m 0755 probe/probe /usr/local/bin/probe
-
 probe --version
+probe example.com
 ```
 
-`--ignore-missing` lets the shared `SHA256SUMS` verify a single downloaded archive instead of failing on the other architecture.
-
-To rebuild the binary yourself, run `packaging/build-cli.sh` inside a `manylinux_2_28` container; the script header records the exact commands, and the image digests are pinned in the `cli-binaries` job in `.github/workflows/release.yml`.
+CLI release assets are published starting with version `0.3.1` (tag `v0.3.1`); earlier
+release pages have no CLI archives. To rebuild the binary yourself, run
+`packaging/build-cli.sh` inside a `manylinux_2_28` container; the script header records the
+exact commands, and the image digests are pinned in the `cli-binaries` job in
+`.github/workflows/release.yml`.
 
 ### Requirements
 
-- Linux on AMD64 or ARM64, with **glibc 2.28 or newer**. The binaries are built inside `manylinux_2_28` so the requirement stays at 2.28 rather than the build host's 2.39.
+- Linux on AMD64 or ARM64, with **glibc 2.28 or newer**. The binaries are built inside
+  `manylinux_2_28` so the requirement stays at 2.28 rather than the build host's 2.39.
 - **No Python** installation; the interpreter and libraries are bundled.
-- A CA certificate bundle. The binary uses the system trust store, so a minimal container image without `ca-certificates` reports every certificate as `certificate_invalid` even though it was fetched and parsed correctly.
+- A CA certificate bundle. The binary uses the system trust store, so a minimal container
+  image without `ca-certificates` reports every certificate as `certificate_invalid` even
+  though it was fetched and parsed correctly.
 
-| Distribution | glibc | Validation |
-|---|---|---|
-| Debian 11 (bullseye) | 2.31 | tested |
-| Debian 12 (bookworm) | 2.36 | tested |
-| Debian 13 (trixie) | 2.41 | expected |
-| Ubuntu 20.04 / 22.04 / 24.04 | 2.31 / 2.35 / 2.39 | expected |
-| Alpine (musl) | — | not supported |
-
-`tested` means a built binary was run on that distribution during release-build validation. `expected` follows from the asserted glibc floor rather than from a direct test on that distribution.
+The per-distribution glibc table is in
+[docs/cli.md § Linux compatibility and release assets](docs/cli.md#10-linux-compatibility-and-release-assets).
 
 ### Usage
 
@@ -282,7 +289,11 @@ example.com
   expires in:      86 days
 ```
 
-`--json` prints exactly the document `POST /check` returns, on a single line, so the two surfaces stay interchangeable in scripts:
+`--json` prints a single-line `CheckResponse` document for every inspection result,
+including certificate findings and engine failures; the CLI exit code distinguishes findings
+(`1`), network/destination failures (`3`) and internal errors (`4`). HTTP responses use the
+same `CheckResponse` for `200` answers, but non-`2xx` inspection failures use
+`ErrorEnvelope` on `main`. See [docs/cli.md §8](docs/cli.md#8-output-contract).
 
 ```bash
 probe example.com --json | jq .error.kind
@@ -299,7 +310,7 @@ probe example.com --json | jq .error.kind
 | `HOSTNAME` | Required. The DNS name to inspect. |
 | `--port N` | TCP port to connect to. Default `443`. |
 | `--allow-private` | Permit loopback, private, link-local and other non-globally-routable destinations. |
-| `--json` | Emit the API response document instead of human-readable text. |
+| `--json` | Emit the inspection result as a `CheckResponse` JSON document instead of human-readable text. |
 | `--dns-timeout SECONDS` | DNS budget. Default `$TLS_CHECKER_DNS_TIMEOUT` or 3.0. |
 | `--connect-timeout SECONDS` | Per-address connect budget. Default `$TLS_CHECKER_CONNECT_TIMEOUT` or 5.0. |
 | `--handshake-timeout SECONDS` | TLS handshake budget. Default `$TLS_CHECKER_TLS_HANDSHAKE_TIMEOUT` or 5.0. |
@@ -329,7 +340,7 @@ The API only ever allows globally-routable destinations. The CLI defaults to the
 | `3` | Network or destination error: blocked destination, DNS failure, DNS timeout, DNS capacity exhaustion, connect failure or timeout, handshake timeout. |
 | `4` | Unexpected internal error. |
 
-A certificate finding is a successful answer, exactly as `POST /check` reports it with HTTP 200, so `1` does not mean the tool failed. For scripts that need the detail rather than the category, read `error.kind` from `--json`.
+A certificate finding is a successful answer, reported as HTTP 200 with a `CheckResponse` on the API, so `1` does not mean the tool failed. Engine failures print a `CheckResponse` with `error.kind` on the CLI and exit `3` or `4`; HTTP non-`2xx` inspection failures use `ErrorEnvelope` on `main`. For scripts that need the detail rather than the category, read `error.kind` from `--json`.
 
 Results go to stdout and diagnostics to stderr, so `--json` output is always parseable.
 
@@ -356,7 +367,7 @@ Invalid configuration aborts the process rather than falling back to a default.
 
 Each phase timeout is applied as `min(phase_timeout, time remaining)`, so the overall deadline always wins. An empty variable is treated as unset.
 
-The three abuse-control values are positive integers with upper bounds: a value like `600` instead of `60` is rejected at startup rather than silently configuring the service differently from what was intended.
+The three abuse-control values are positive integers with upper bounds: out-of-range values such as `100001` for `TLS_CHECKER_RATE_LIMIT_PER_MINUTE`, `10001` for `TLS_CHECKER_RATE_LIMIT_BURST` or `1001` for `TLS_CHECKER_MAX_CONCURRENT_INSPECTIONS` are rejected at startup rather than silently configuring the service differently from what was intended.
 
 Test-only variables are documented in [Local TLS fixture](#local-tls-fixture). They are rejected unless test mode is explicitly enabled.
 
@@ -418,11 +429,14 @@ Uvicorn binds `0.0.0.0` inside the container because the Docker port-publish pat
 
 ### Current security boundary
 
-The service binds host loopback only and authentication is **not implemented**. 
-
-This is an interim deployment restriction, not a permanent architectural decision: before exposing the API to other machines or the internet, authentication and appropriate access controls must be added. 
-
-**The current build is not intended for public exposure.**
+The Compose deployment binds the service to host loopback (`127.0.0.1:8000`) only.
+Authentication and authorisation are **out of scope by product decision** (no accounts, API
+keys or tokens); this is not deferred implementation work. The intended hosted deployment
+places the API behind a reverse proxy terminating TLS, with the per-IP rate limit,
+inspection concurrency limit and trusted-proxy configuration as the abuse controls. Because
+there is no application-layer authentication, direct exposure to untrusted networks depends
+on operator controls at the proxy and host firewall; the shipped Compose file remains
+loopback-only.
 
 -----
 
@@ -522,7 +536,7 @@ docker compose -f compose.yaml -f compose.test.yaml down
 docker compose up -d --build
 ```
 
-In independent testing the fixture sustained roughly 1,650–2,150 handshakes per second with zero failures, so it was not the bottleneck in the capacity tests below.
+In independent testing the fixture sustained roughly 1,650–2,150 handshakes per second with zero failures, so it was not the bottleneck in the historical capacity tests in [docs/load-testing.md](docs/load-testing.md).
 
 -----
 
@@ -534,7 +548,7 @@ make check
 
 This runs `ruff format --check`, `ruff check`, `mypy` and `pytest`. 
 
-The suite is offline and deterministic; there are twelve test files containing 257 test functions before parametrisation. 435 cases pass, with the two `live` tests deselected.
+The default suite is offline and deterministic: twelve test modules contain 257 test functions before parametrisation, and `make check` runs 435 cases with 15 deselected (13 `integration` and 2 `live`; 450 collected in total).
 
 | Area | Covered |
 |---|---|
@@ -546,14 +560,14 @@ The suite is offline and deterministic; there are twelve test files containing 2
 | API contract | Status mapping, response shape, error envelope, tri-state invariants |
 | Configuration | Fail-closed fixture validation, CA probing, immutability, caching |
 | Logging | Field order, levels, no private data, handler idempotency |
-| CLI contract | Argument parsing, exit code for every error kind, `--json` parity with the API document, stdout/stderr separation, import boundary |
+| CLI contract | Argument parsing, exit code for every error kind, `--json` shape via the shared `to_response()` mapping, stdout/stderr separation, import boundary |
 | Abuse controls | Token-bucket refill and burst, `Retry-After`, key isolation, LRU bound, concurrency guard accounting, 429/503 envelopes through the app |
 <br>
 
 ### Integration tests
 
 The four certificate scenarios and the reverse-proxy behaviour are covered by a separate
-suite that runs against a real Docker stack:
+suite of 13 cases across two modules that runs against a real Docker stack:
 
 ```bash
 make integration
@@ -642,26 +656,30 @@ These are the versions the project was tested with, not minimum requirements.
 
 - If you change these, never set `stop_grace_period` below `overall_deadline`; `15s` gives useful headroom. See `docs/graceful-shutdown.md`.
 
-- Each `/check` produces one structured log line:
+- At lifespan startup the application logs one `configuration loaded` line at `INFO` through the `app.main` logger.
+
+- Each inspection that reaches the check handler produces one structured application summary line at `INFO` (`logger=app.main msg=check`). This covers verified answers, certificate findings and engine failures returned as results. Requests rejected before the handler (validation `422`, body limit `413`, rate limit `429`, concurrency `503`) and `/health`/`/ready` do not produce this summary line.
 
 	```
 	ts=2026-11-02T11:24:13.064Z level=INFO logger=app.main msg=check
 	request_id=9eeac089261b4097a2fba115fbe48916 hostname=example.com
 	outcome=ok verified=True status=200 duration_ms=279 address_count=4
-	dns_duration_ms=105 method=POST path=/check
+	dns_duration_ms=105 method=POST path=/v1/check
 	```
 
-- `request_id` is the value echoed in `X-Request-ID`. A client-supplied ID is used only when it matches `[A-Za-z0-9._-]{1,128}`; otherwise a fresh one is generated, so a client cannot choose what appears in a log line.
+- `request_id` in the summary line is the value echoed in `X-Request-ID`. A client-supplied ID is accepted and logged when the whole value matches `[A-Za-z0-9._-]{1,128}`; otherwise a fresh UUID4 is generated. Clients can therefore choose a correlation ID within that restricted character set, but cannot inject whitespace, control characters or unbounded text.
 
-- The hostname is logged; error messages, resolved IP addresses, certificate subject and issuer, request bodies and client addresses are not. Set `TLS_CHECKER_LOG_LEVEL` to change verbosity.
+- The summary line logs the normalised hostname and outcome fields but omits `error.message`, resolved IP addresses, certificate subject/issuer, request bodies and client addresses. Set `TLS_CHECKER_LOG_LEVEL` to control the `app` logger level.
+
+- Uvicorn access and error logs are separate from the `app` logger and are not configured or redacted by `TLS_CHECKER_LOG_LEVEL`; access logs can include client addresses, methods, paths and status codes. An unhandled exception is logged by `app.errors` at `ERROR` with a traceback instead of producing a `msg=check` summary line.
 
 ----
 
 ## Capacity and performance
 
-*Note: Measurements were taken on the ARM64 WSL2 development host, with the application container limited to one CPU and 256 MiB.* 
+*Historical evidence from commit `99bebf8` (2026-11-04), predating the current per-IP rate limiting, request body limit and inspection concurrency controls.* These measurements describe that earlier build, not current `main` capacity or throughput. Full methodology and evidence are in [docs/load-testing.md](docs/load-testing.md).
 
-Full methodology and evidence are in [docs/load-testing.md](docs/load-testing.md).
+*Note: Measurements were taken on the ARM64 WSL2 development host, with the application container limited to one CPU and 256 MiB.*
 
 - **Throughput plateaus at roughly 118–125 requests per second** between concurrency 5 and 100 against the local fixture. More concurrency adds latency, not throughput: p50 rose from 21 ms at c=5 to 818 ms at c=100.
 
@@ -679,9 +697,9 @@ Full methodology and evidence are in [docs/load-testing.md](docs/load-testing.md
 
 - **`create_default_context()` costs about 3.75 ms p50**, because a fresh SSL context parses the system CA bundle on every request. That is roughly 52% of a derived 7.2 ms TLS-path delta; the percentage combines one measured figure with one derived figure.
 
-These are single-host, single-client measurements of one workload family. 
+These are single-host, single-client measurements of one workload family from commit `99bebf8`.
 
-They describe where this deployment saturates and how it fails; they are not a scalability claim.
+They describe where that earlier build saturated and how it failed; they are not current capacity or scalability claims.
 
 ---
 
@@ -700,11 +718,10 @@ They describe where this deployment saturates and how it fails; they are not a s
 
 - Authentication and authorisation are out of scope by product decision: there are no accounts, API keys or tokens. The intended deployment is one VPS with a reverse proxy terminating TLS, so the API is publicly reachable; what stands in front of it is that proxy plus the rate limiting and concurrency limits described here, not authentication.
 - Rate limiting and the inspection concurrency limit are held in process memory: counters reset on restart and are not shared between processes, so a second Uvicorn worker would multiply the effective limits. Clients behind one NAT address share a bucket, and if the reverse proxy is not listed in `--forwarded-allow-ips` every request appears to come from the proxy, which degrades per-IP limiting to a single global bucket.
-- No metrics endpoint or tracing. A request identifier is assigned and logged per request, but nothing aggregates it.
+- No metrics endpoint or tracing. A request identifier is assigned to each HTTP request and included in the inspection summary log line when one is written; nothing aggregates it.
 - The SSL context is rebuilt per request; safe caching would need a key that still allows fixture certificate swaps to take effect.
 - Certificate metadata from the unverified fallback is informational only and can be influenced by a man-in-the-middle.
 - Request bodies are capped at 8 KiB and a larger body is rejected with `413` rather than streamed or truncated; there is no other application-level payload control.
-- No automated integration tests for the fixture scenarios.
 - The fixture container runs as root without resource limits, as described above.
 - The CLI relies on the host's system trust store and offers no flag for a custom CA bundle, so private CAs are not supported by the binary.
 
@@ -740,7 +757,7 @@ They describe where this deployment saturates and how it fails; they are not a s
 | [docs/arm64-verification.md](docs/arm64-verification.md) | Native ARM64 build, runtime identity, security settings, validation |
 | [docs/amd64-verification.md](docs/amd64-verification.md) | Native AMD64 build and validation, including a DNS incident log |
 | [docs/graceful-shutdown.md](docs/graceful-shutdown.md) | Signal path, drain behaviour and stop grace-period guidance |
-| [docs/cli.md](docs/cli.md) | CLI design, output and exit-code contracts, release conventions |
+| [docs/cli.md](docs/cli.md) | CLI installation, design, output and exit-code contracts, release conventions |
 | [docs/commands.md](docs/commands.md) | Practical command reference: setup, run, test, git |
 | [docs/api-v1.md](docs/api-v1.md) | API v1 contract: endpoints, response shapes, status codes, error taxonomy |
 | [docs/integration-testing.md](docs/integration-testing.md) | Integration suite: stack layout, certificate switching, proxy validation, image pins |

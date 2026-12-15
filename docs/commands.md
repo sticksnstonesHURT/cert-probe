@@ -57,15 +57,18 @@ container, and `make verify` chains check → build → up → smoke → down in
 
 ```bash
 uv run probe example.com                  # human-readable result
-uv run probe example.com --json           # the API response document
+uv run probe example.com --json           # CheckResponse JSON document
 uv run probe --help                       # authoritative option list
 uv run probe --version
 uv run probe localhost --allow-private    # loopback / private destinations
 ```
 
 `uv run probe` uses the console script installed by `uv sync`, so it always runs the
-working tree. Installed binaries, asset names and checksum verification are in
-[`cli.md`](cli.md) and the README's
+working tree. `--json` emits a `CheckResponse` for every inspection result, including
+engine failures (with exit code `3` or `4`); HTTP non-`2xx` inspection failures use
+`ErrorEnvelope` on `main`. See [`cli.md`](cli.md) §8 and [`api-v1.md`](api-v1.md) §6.
+Installed binaries, asset names and checksum verification are in
+[`cli.md` § Installation](cli.md#installation) and the README's
 [Command-line interface](../README.md#command-line-interface) section.
 
 ## 5. Docker and the local TLS fixture
@@ -118,6 +121,8 @@ Releasing is documented in [`ci-cd.md`](ci-cd.md) §11.
 | Container will not start or is unhealthy | `make logs`, then `make inspect` for the active hardening settings |
 | `make up` says not healthy | the healthcheck needs `/health` to answer within 3 s; check `TLS_CHECKER_*` values are valid |
 | `probe` exits `2` | invalid hostname or configuration — [`cli.md`](cli.md) §5.2 |
-| API returns `429` / `503` | rate limiting or concurrency control — [`api-v1.md`](api-v1.md) §9–§10 |
+| API returns `429` (`rate_limited`) | per-IP rate limit exhausted; check `Retry-After` — [`api-v1.md`](api-v1.md) §10 |
+| API returns `503` (`capacity_exceeded`) | inspection concurrency limit exhausted; `Retry-After` is present — [`api-v1.md`](api-v1.md) §9 |
+| API returns `503` (`dns_capacity_exceeded`) | DNS subsystem saturated; `Retry-After` is currently not emitted for this engine failure — [`api-v1.md`](api-v1.md) §7, §9 |
 | `make integration` refuses to run | a container named `cert-probe` exists; `make down` first |
 | CI-only failure | [`ci-cd.md`](ci-cd.md) §12 |
