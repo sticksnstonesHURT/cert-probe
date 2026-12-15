@@ -688,14 +688,52 @@ fails during lifespan startup (`app/logging.py`).
 | `TLS_CHECKER_ENABLE_DOCS` | unset | `"1"` enables `/docs` and `/redoc`; `/openapi.json` is always on |
 | `TLS_CHECKER_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 
-The API reads its process environment at startup. A nonempty value overrides the
-default. Unset or blank values use the defaults above. The CLI also reads the four
-timeouts from its own environment unless overridden by flags.
+The environment-backed factory reads the process environment when it resolves
+settings. A nonempty value overrides the default. Unset or blank values use the
+defaults above. The CLI also reads the four timeouts from its own environment unless
+overridden by flags.
 
 Treat the per-IP refill rate, burst allowance and concurrent inspection limit as
 abuse controls. Raising them permits more work. Allow only trusted browser origins
 for CORS. Leave interactive docs unset unless you intend to expose them.
 `TLS_CHECKER_ENABLE_DOCS=0` is invalid.
+
+### Application construction
+
+`app.main:app` is the supported production entry point and is constructed with the
+environment-backed factory:
+
+```bash
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+`create_app_from_env()` resolves the validated settings through the existing process-wide
+`get_settings()` cache and passes that `Settings` object to `create_app(settings)`. Every
+call returns a fresh `FastAPI` application with its own rate-limiter and concurrency
+instances while sharing the immutable cached settings. Construction-sensitive settings —
+CORS origins, interactive documentation routes, rate-limit refill/burst and inspection
+concurrency — therefore match the same validated object used during lifespan startup.
+
+This equivalent explicit factory form is supported:
+
+```bash
+uv run uvicorn --factory app.main:create_app_from_env \
+  --host 127.0.0.1 \
+  --port 8000
+```
+
+`create_app(settings)` remains supported for explicit validated settings injection (for
+example tests or embedded use). Injection controls construction-sensitive settings and the
+`Settings` object passed to inspections, while `TLS_CHECKER_LOG_LEVEL` is still read from the
+environment by `configure_logging()` during lifespan startup.
+
+Bare `create_app()` is retained for compatibility with its lazy lifecycle: it deliberately
+does not read the environment during construction and uses `Settings()` defaults for
+construction-sensitive settings, resolving environmental settings later at lifespan startup.
+For that reason `uv run uvicorn --factory app.main:create_app` is unsuitable for
+environment-backed deployment — middleware, docs routes and abuse-control instances would be
+built from defaults rather than the configured environment. Use `app.main:app` or
+`--factory app.main:create_app_from_env`.
 
 ### Local execution
 
