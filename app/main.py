@@ -199,11 +199,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             application.state.ready = False
 
-    # Middleware and documentation URLs are fixed at construction time, so the
-    # callable needs settings now. ``create_app()`` without arguments deliberately
-    # does not read the environment (see
-    # tests/test_api.py::test_create_app_does_not_read_environment_until_startup);
-    # the module-level ``app`` below passes the resolved settings in instead.
+    # Middleware, documentation routes and abuse-control instances are fixed at
+    # construction time. The supported environment-backed factory
+    # ``create_app_from_env()`` resolves the cached ``get_settings()`` object and
+    # passes it here, so construction and lifespan share the same validated
+    # settings. Explicit ``create_app(settings)`` injection is also supported.
+    # Bare ``create_app()`` keeps its legacy lazy lifecycle: it does not read the
+    # environment until startup (see
+    # tests/test_api.py::test_create_app_does_not_read_environment_until_startup),
+    # so it uses Settings() defaults for construction-sensitive settings and is
+    # unsuitable for environment-backed deployment.
     effective = settings if settings is not None else Settings()
     api = FastAPI(
         title=APP_TITLE,
@@ -343,4 +348,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return api
 
 
-app = create_app(get_settings())
+def create_app_from_env() -> FastAPI:
+    """Construct a fresh application from the cached process environment settings.
+
+    This is the supported callable for environment-backed deployment. It resolves
+    ``get_settings()`` once through the existing process-wide cache and delegates
+    to ``create_app(settings)`` so construction-sensitive settings and lifespan
+    startup use the same validated object.
+    """
+    return create_app(get_settings())
+
+
+app = create_app_from_env()
