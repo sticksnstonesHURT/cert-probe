@@ -107,7 +107,7 @@ def test_expired_certificate_logs_finding_not_failure(
     caplog.set_level(logging.INFO, logger="app.main")
     fake = _fake(
         verified=False,
-        error=CheckError(kind="expired", message="certificate has expired"),
+        error=CheckError(kind="expired", message="SYNTHETIC_FINDING_DIAGNOSTIC 10.23.45.67"),
         address_count=1,
         dns_duration_ms=10,
     )
@@ -125,22 +125,54 @@ def test_dns_failure_logs_semantic_outcome(
     client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="app.main")
+    raw_diagnostic = (
+        "SYNTHETIC_DNS_INTERNAL 10.23.45.67 resolver.internal.example "
+        "socket.gaierror /srv/internal/app/checker.py"
+    )
     fake = _fake(
         verified=None,
-        error=CheckError(kind="dns_failure", message="DNS resolution failed"),
+        error=CheckError(kind="dns_failure", message=raw_diagnostic),
+        subject="CN=SECRET_SUBJECT_LEAK",
+        issuer="O=SECRET_ISSUER_LEAK",
         address_count=None,
         dns_duration_ms=120,
     )
     with patch("app.main.check_certificate", return_value=fake):
-        response = client.post("/check", json={"hostname": "example.com"})
+        response = client.post(
+            "/check",
+            json={"hostname": "example.com"},
+            headers={"X-Request-ID": "log-dns-500"},
+        )
 
     assert response.status_code == 502
-    msg = _request_logs(caplog)[0].getMessage()
+    assert response.json() == {
+        "error": {
+            "kind": "dns_failure",
+            "message": "DNS resolution failed",
+            "details": None,
+        }
+    }
+    logs = _request_logs(caplog)
+    assert len(logs) == 1
+    msg = logs[0].getMessage()
     assert "outcome=dns_failure" in msg
     assert "verified=None" in msg
     assert "status=502" in msg
     assert "address_count=None" in msg
     assert "dns_duration_ms=120" in msg
+    assert "request_id=log-dns-500" in msg
+    assert "hostname=example.com" in msg
+    for leak in (
+        "SYNTHETIC_DNS_INTERNAL",
+        "10.23.45.67",
+        "resolver.internal.example",
+        "socket.gaierror",
+        "SECRET_SUBJECT_LEAK",
+        "SECRET_ISSUER_LEAK",
+        "/srv/internal/app/checker.py",
+    ):
+        assert leak not in msg
+    assert [r for r in caplog.records if r.name == "app.errors"] == []
 
 
 @pytest.mark.parametrize("verified", [True, False, None])
@@ -202,25 +234,43 @@ def test_no_request_log_when_checker_raises(
 def test_private_fields_are_not_logged(
     client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Privacy boundary: error message, cert subject/issuer and any IPs must
-    not leak into the request log even when present on the CheckResult."""
+    """Privacy boundary: error diagnostics, cert subject/issuer and IPs stay out of logs."""
     caplog.set_level(logging.INFO, logger="app.main")
+    raw_diagnostic = "SECRET_ERR_LEAK_1.2.3.4 resolver.internal.example"
     fake = _fake(
         verified=False,
-        error=CheckError(kind="expired", message="SECRET_ERR_LEAK_1.2.3.4"),
+        error=CheckError(kind="expired", message=raw_diagnostic),
         subject="CN=SECRET_SUBJECT_LEAK",
         issuer="O=SECRET_ISSUER_LEAK",
         address_count=2,
         dns_duration_ms=10,
     )
     with patch("app.main.check_certificate", return_value=fake):
-        client.post("/check", json={"hostname": "example.com"})
+        response = client.post(
+            "/check",
+            json={"hostname": "example.com"},
+            headers={"X-Request-ID": "log-finding"},
+        )
 
-    msg = _request_logs(caplog)[0].getMessage()
+    assert response.status_code == 200
+    assert response.json()["error"] == {
+        "kind": "expired",
+        "message": "certificate has expired",
+    }
+    logs = _request_logs(caplog)
+    assert len(logs) == 1
+    msg = logs[0].getMessage()
+    assert "outcome=expired" in msg
+    assert "verified=False" in msg
+    assert "status=200" in msg
+    assert "request_id=log-finding" in msg
+    assert "hostname=example.com" in msg
     for leak in (
         "SECRET_ERR_LEAK",
         "SECRET_SUBJECT_LEAK",
         "SECRET_ISSUER_LEAK",
+        "resolver.internal.example",
         "1.2.3.4",
     ):
         assert leak not in msg, f"leaked {leak!r} into request log"
+    assert [r for r in caplog.records if r.name == "app.errors"] == []

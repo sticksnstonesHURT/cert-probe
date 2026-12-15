@@ -168,6 +168,20 @@ asked, so the status is `200` and `verified` is `false`:
 `error.kind` is one of `expired`, `hostname_mismatch`, `certificate_invalid`. The frontend
 must treat these as results to display, not as failures to retry.
 
+Certificate-finding messages use fixed API-controlled wording:
+
+| Kind | HTTP | Public message |
+|---|---|---|
+| `expired` | 200 | `certificate has expired` |
+| `hostname_mismatch` | 200 | `certificate does not match the requested hostname` |
+| `certificate_invalid` | 200 | `certificate verification failed` |
+
+Structured fields (`hostname`, `verified`, `hostname_verified`, `subject`, `issuer`, validity
+window and `days_remaining`) retain their engine-provided semantics. Raw inspection-engine
+diagnostics are excluded from HTTP finding messages, and a finding's `error` object contains
+only `kind` and `message` — never `details`. The CLI may provide more detailed engine
+diagnostics; clients should use the HTTP status and `error.kind` for machine decisions.
+
 ### 5.3 Field reference
 
 | Field | Type | Meaning |
@@ -214,7 +228,7 @@ endpoint (§6.4). Every failure now uses one shape.
 {
   "error": {
     "kind": "blocked_destination",
-    "message": "hostname 'localhost' resolves to a loopback address (127.0.0.1)",
+    "message": "destination is not permitted",
     "details": null
   }
 }
@@ -223,14 +237,23 @@ endpoint (§6.4). Every failure now uses one shape.
 | Field | Type | Notes |
 |---|---|---|
 | `error.kind` | string enum | Machine-readable classification (§6.2) |
-| `error.message` | string | Human-readable. Not stable for parsing |
+| `error.message` | string | Fixed API-controlled public wording; not for parsing |
 | `error.details` | array \| null | Per-field validation detail; `null` for every non-validation kind |
 
-`details` entries: `{loc: [str|int], type: str, msg: str}`.
+`details` entries: `{loc: [str|int], type: str, msg: str}`. Validation details preserve the
+existing Pydantic locations, types and messages, including caller-supplied field names or
+invalid labels; raw Pydantic `input` and `ctx` fields are excluded, and the top-level
+validation message remains `request body is invalid`.
 
-The envelope has no dedicated `hostname` field; the only top-level field is `error`. The
-human-readable `error.message` may still contain the hostname or resolved addresses — for
-example the `blocked_destination` message includes both — and is not a stable parsing input.
+Public engine and finding messages use fixed API-controlled wording. Inspection-engine
+diagnostics are excluded from HTTP `error.message`, including requested hostnames, resolved
+IP addresses, network classifications, internal infrastructure names, DNS resolver
+diagnostics, OS/socket exception text, OpenSSL/parser diagnostics, internal timeout
+durations, worker or connection capacity values, file paths, module names and raw exception
+strings. Responses may still legitimately contain caller-derived content elsewhere: the
+structured `hostname` field on `CheckResponse` and caller-supplied labels or field names in
+validation details. Clients should use HTTP status and `error.kind` for machine decisions;
+`error.message` is display text and is not a stable parsing input.
 
 ### 6.2 `error.kind` taxonomy
 
@@ -238,29 +261,36 @@ One enum covering both families, so the frontend branches in exactly one place:
 
 **Inspection failures** — the engine could not produce an answer:
 
-| Kind | Status | Meaning |
-|---|---|---|
-| `blocked_destination` | 403 | Destination fails the SSRF policy |
-| `dns_failure` | 502 | Resolution failed |
-| `dns_timeout` | 504 | Resolution exceeded its budget |
-| `dns_capacity_exceeded` | 503 | DNS subsystem saturated |
-| `connection_failure` | 502 | TCP connect failed |
-| `connection_timeout` | 504 | TCP connect budget exhausted |
-| `tls_timeout` | 504 | TLS handshake budget exhausted |
-| `unknown_error` | 500 | Inspection could not complete (e.g. unparseable DER) |
+| Kind | Status | Public message | Meaning |
+|---|---|---|---|
+| `blocked_destination` | 403 | `destination is not permitted` | Destination fails the SSRF policy |
+| `dns_failure` | 502 | `DNS resolution failed` | Resolution failed |
+| `dns_timeout` | 504 | `DNS resolution timed out` | Resolution exceeded its budget |
+| `dns_capacity_exceeded` | 503 | `DNS resolution capacity exhausted; retry shortly` | DNS subsystem saturated |
+| `connection_failure` | 502 | `connection to the destination failed` | TCP connection or TLS handshake failed |
+| `connection_timeout` | 504 | `connection to the destination timed out` | TCP connect budget exhausted |
+| `tls_timeout` | 504 | `TLS handshake timed out` | TLS handshake budget exhausted |
+| `unknown_error` | 500 | `certificate inspection could not be completed` | Inspection could not complete (e.g. unparseable DER) |
 
 **Protocol and platform failures** — the request never reached an inspection:
 
-| Kind | Status | Meaning |
-|---|---|---|
-| `validation_error` | 422 | Request body or hostname invalid |
-| `not_found` | 404 | No such route |
-| `method_not_allowed` | 405 | Wrong HTTP method |
-| `http_error` | 4xx | Any other HTTP-level error |
-| `internal_error` | 500 | Unhandled exception; message is always generic |
-| `payload_too_large` | 413 | Body exceeded the limit |
-| `rate_limited` | 429 | Per-IP rate limit exceeded |
-| `capacity_exceeded` | 503 | Inspection concurrency limit reached |
+| Kind | Status | Public message | Meaning |
+|---|---|---|---|
+| `validation_error` | 422 | `request body is invalid` | Request body or hostname invalid |
+| `not_found` | 404 | `resource not found` | No such route |
+| `method_not_allowed` | 405 | `method not allowed` | Wrong HTTP method |
+| `http_error` | 4xx | `request failed` | Any other HTTP-level error |
+| `internal_error` | 500 | `internal server error; see server logs` | Unhandled exception; message is always generic |
+| `payload_too_large` | 413 | `request body must not exceed 8192 bytes` | Body exceeded the limit |
+| `rate_limited` | 429 | `too many requests` | Per-IP rate limit exceeded |
+| `capacity_exceeded` | 503 | `inspection capacity exhausted; retry shortly` | Inspection concurrency limit reached |
+
+`unknown_error` is an inspection-engine result kind (for example an unparseable DER
+certificate) and uses the fixed inspection message `certificate inspection could not be
+completed`. `internal_error` is the application/HTTP boundary for an unhandled exception
+and always returns the generic `internal server error; see server logs`. Neither exposes
+raw exception or engine diagnostics. Generic `http_error` responses always use
+`request failed`, regardless of the underlying exception detail.
 
 `expired`, `hostname_mismatch` and `certificate_invalid` **never** appear in an envelope:
 they are findings and always arrive as `200`. This keeps the existing
@@ -272,7 +302,7 @@ so `app/checker.py` is not touched.
 
 ```json
 // 403
-{"error": {"kind": "blocked_destination", "message": "hostname 'localhost' resolves to a loopback address (127.0.0.1)", "details": null}}
+{"error": {"kind": "blocked_destination", "message": "destination is not permitted", "details": null}}
 
 // 422
 {"error": {"kind": "validation_error", "message": "request body is invalid",
@@ -281,6 +311,9 @@ so `app/checker.py` is not touched.
 
 // 429
 {"error": {"kind": "rate_limited", "message": "too many requests", "details": null}}
+
+// 503
+{"error": {"kind": "dns_capacity_exceeded", "message": "DNS resolution capacity exhausted; retry shortly", "details": null}}
 ```
 
 ### 6.4 Failure body compatibility
@@ -300,7 +333,10 @@ On `main`, both inspection routes use the same contract.
 
 For example, a blocked destination still returns HTTP 403. A v0.3.1 client that reads
 `hostname` or `verified` from that response must stop requiring those fields. On `main`
-the only top-level field is `error`, containing `kind`, `message` and `details`.
+the only top-level field is `error`, containing `kind`, `message` and `details`. Public
+engine and finding messages use the fixed API wording in §5.2 and §6.2; v0.3.1 `/check`
+returned raw engine messages. Clients must not parse or rely on message text — use the HTTP
+status and `error.kind` for machine decisions.
 
 1. Before upgrading the server, let the client accept both failure shapes on `/check`.
    Use HTTP status to distinguish failures from answers. For failures read `error.kind`
@@ -331,6 +367,9 @@ the only top-level field is `error`, containing `kind`, `message` and `details`.
 | `504` | `dns_timeout` / `connection_timeout` / `tls_timeout` | envelope | yes | |
 
 A finding is never retried; a `502`/`503`/`504` may be.
+
+Engine-failure and certificate-finding messages use the fixed public wording in §5.2 and
+§6.2; status codes, kinds and retry semantics are unchanged.
 
 `Retry-After` is a suggested retry delay, not a guarantee that capacity or rate-limit
 allowance will be available when it elapses. `429` carries the calculated whole-second

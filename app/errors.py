@@ -40,6 +40,8 @@ from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ExceptionHandler
 
+from app.checker import ErrorKind
+
 logger = logging.getLogger("app.errors")
 
 # Kinds produced by the API layer itself, where the request never reached an
@@ -81,6 +83,29 @@ METHOD_NOT_ALLOWED_MESSAGE = "method not allowed"
 GENERIC_HTTP_ERROR_MESSAGE = "request failed"
 RATE_LIMITED_MESSAGE = "too many requests"
 CAPACITY_EXCEEDED_MESSAGE = "inspection capacity exhausted; retry shortly"
+
+# Every HTTP-visible engine message is API-controlled. Raw engine diagnostics
+# (hostnames, addresses, resolver/socket/OpenSSL text, paths) never leave the
+# inspection engine through the API.
+PUBLIC_ENGINE_MESSAGES: dict[ErrorKind, str] = {
+    "blocked_destination": "destination is not permitted",
+    "dns_failure": "DNS resolution failed",
+    "dns_timeout": "DNS resolution timed out",
+    "dns_capacity_exceeded": "DNS resolution capacity exhausted; retry shortly",
+    "connection_failure": "connection to the destination failed",
+    "connection_timeout": "connection to the destination timed out",
+    "tls_timeout": "TLS handshake timed out",
+    "unknown_error": "certificate inspection could not be completed",
+    "expired": "certificate has expired",
+    "hostname_mismatch": "certificate does not match the requested hostname",
+    "certificate_invalid": "certificate verification failed",
+}
+
+
+def public_engine_message(kind: ErrorKind) -> str:
+    """Return the exact API-controlled public message for an engine kind."""
+    return PUBLIC_ENGINE_MESSAGES[kind]
+
 
 # Pydantic prefixes custom validator messages with "Value error, ".
 _PYDANTIC_VALUE_PREFIX = "Value error, "
@@ -200,11 +225,10 @@ async def _handle_http_exception(request: Request, exc: StarletteHTTPException) 
             message=CAPACITY_EXCEEDED_MESSAGE,
             headers=headers,
         )
-    detail = exc.detail if isinstance(exc.detail, str) and exc.detail else None
     return envelope_response(
         status_code=exc.status_code,
         kind="http_error",
-        message=detail or GENERIC_HTTP_ERROR_MESSAGE,
+        message=GENERIC_HTTP_ERROR_MESSAGE,
         headers=headers,
     )
 

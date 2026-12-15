@@ -6,6 +6,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Annotated, Any, cast
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -32,6 +33,7 @@ from app.errors import (
     ApiErrorKind,
     ErrorEnvelope,
     envelope_response,
+    public_engine_message,
     register_exception_handlers,
 )
 from app.logging import configure_logging
@@ -321,12 +323,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return envelope_response(
                 status_code,
                 _api_error_kind(result.error.kind),
-                result.error.message,
+                public_engine_message(result.error.kind),
                 headers=headers,
             )
         # Findings and verified answers both land here: the body is CheckResponse.
+        # Findings use fixed API wording without mutating the original engine result.
+        public_result = result
+        if result.error is not None:
+            public_result = replace(
+                result,
+                error=replace(
+                    result.error,
+                    message=public_engine_message(result.error.kind),
+                ),
+            )
         response.headers["Cache-Control"] = "no-store"
-        return to_response(result)
+        return to_response(public_result)
 
     return api
 

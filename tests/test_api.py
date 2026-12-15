@@ -18,6 +18,52 @@ from app.checker import CERTIFICATE_ERROR_KINDS, CheckError, CheckResult, ErrorK
 from app.config import ConfigError, Settings, get_settings
 from app.main import MAX_BODY_SIZE_BYTES, create_app
 
+EXPECTED_PUBLIC_MESSAGES: dict[ErrorKind, str] = {
+    "blocked_destination": "destination is not permitted",
+    "dns_failure": "DNS resolution failed",
+    "dns_timeout": "DNS resolution timed out",
+    "dns_capacity_exceeded": "DNS resolution capacity exhausted; retry shortly",
+    "connection_failure": "connection to the destination failed",
+    "connection_timeout": "connection to the destination timed out",
+    "tls_timeout": "TLS handshake timed out",
+    "unknown_error": "certificate inspection could not be completed",
+    "expired": "certificate has expired",
+    "hostname_mismatch": "certificate does not match the requested hostname",
+    "certificate_invalid": "certificate verification failed",
+}
+SYNTHETIC_RAW_DIAGNOSTIC = (
+    "hostname 'example.com' resolves to a loopback address (10.23.45.67); "
+    "internal-host resolver.internal.example network_classification=loopback "
+    "socket.gaierror: connection refused resolver_exception=DNSInternalError "
+    "workers=32/32 timeout=4.25s openssl_error=SSL_R_INTERNAL "
+    "parser_error=DER_PARSE_INTERNAL path=/srv/internal/app/checker.py"
+)
+RAW_DIAGNOSTIC_MARKERS = (
+    "example.com",
+    "10.23.45.67",
+    "resolver.internal.example",
+    "network_classification=loopback",
+    "socket.gaierror",
+    "DNSInternalError",
+    "workers=32/32",
+    "timeout=4.25s",
+    "SSL_R_INTERNAL",
+    "DER_PARSE_INTERNAL",
+    "/srv/internal/app/checker.py",
+)
+SYNTHETIC_FINDING_DIAGNOSTIC = (
+    "SSL_CERT_VERIFY_INTERNAL 10.23.45.67 resolver.internal.example "
+    "OpenSSL=X509_VERIFY_FAILED parser=DER_PARSE_INTERNAL /srv/internal/app/checker.py"
+)
+FINDING_DIAGNOSTIC_MARKERS = (
+    "10.23.45.67",
+    "resolver.internal.example",
+    "SSL_CERT_VERIFY_INTERNAL",
+    "X509_VERIFY_FAILED",
+    "DER_PARSE_INTERNAL",
+    "/srv/internal/app/checker.py",
+)
+
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
@@ -67,56 +113,80 @@ def test_check_normalises_case_and_trailing_dot(client: TestClient) -> None:
 def test_check_rejects_invalid_hostname(client: TestClient, bad_hostname: str) -> None:
     response = client.post("/check", json={"hostname": bad_hostname})
     assert response.status_code == 422
-    assert response.json()["error"]["details"][0]["loc"] == ["body", "hostname"]
+    body = response.json()
+    assert body["error"]["message"] == "request body is invalid"
+    detail = body["error"]["details"][0]
+    assert set(detail) == {"loc", "type", "msg"}
+    assert detail["loc"] == ["body", "hostname"]
 
 
 def test_check_rejects_unknown_fields(client: TestClient) -> None:
-    assert client.post("/check", json={"hostname": "example.com", "port": 443}).status_code == 422
+    response = client.post(
+        "/check", json={"hostname": "example.com", "secret_extra_field": "value"}
+    )
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["message"] == "request body is invalid"
+    details = body["error"]["details"]
+    assert all(set(detail) == {"loc", "type", "msg"} for detail in details)
+    assert any(
+        detail["loc"] == ["body", "secret_extra_field"] and detail["type"] == "extra_forbidden"
+        for detail in details
+    )
 
 
 def test_check_rejects_non_string_hostname(client: TestClient) -> None:
-    assert client.post("/check", json={"hostname": 2130706433}).status_code == 422
+    response = client.post("/check", json={"hostname": 2130706433})
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["kind"] == "validation_error"
+    assert body["error"]["message"] == "request body is invalid"
+    assert all(set(detail) == {"loc", "type", "msg"} for detail in body["error"]["details"])
 
 
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
 @pytest.mark.parametrize(
     ("kind", "expected_status"),
     [
+        ("blocked_destination", 403),
         ("dns_failure", 502),
         ("dns_timeout", 504),
         ("dns_capacity_exceeded", 503),
         ("connection_failure", 502),
-        ("blocked_destination", 403),
         ("connection_timeout", 504),
         ("tls_timeout", 504),
-        ("expired", 200),
-        ("hostname_mismatch", 200),
-        ("certificate_invalid", 200),
         ("unknown_error", 500),
     ],
 )
 def test_error_kind_maps_to_status_and_body_shape(
-    client: TestClient, kind: ErrorKind, expected_status: int
+    client: TestClient, path: str, kind: ErrorKind, expected_status: int
 ) -> None:
-    """Status *and* body shape are pinned for every kind.
-
-    Findings are 200 and keep ``CheckResponse``; every other kind is the error
-    envelope. Asserting only ``error.kind`` would pass for both shapes, which is
-    how the original inconsistency stayed invisible.
-    """
+    """Non-2xx engine failures use the fixed public message and safe envelope."""
+    assert "example.com" in SYNTHETIC_RAW_DIAGNOSTIC
+    assert "10.23.45.67" in SYNTHETIC_RAW_DIAGNOSTIC
     fake = CheckResult(
-        hostname="example.com", verified=False, error=CheckError(kind=kind, message="x")
+        hostname="example.com",
+        verified=None,
+        error=CheckError(kind=kind, message=SYNTHETIC_RAW_DIAGNOSTIC),
     )
     with patch("app.main.check_certificate", return_value=fake):
-        response = client.post("/v1/check", json={"hostname": "example.com"})
+        response = client.post(path, json={"hostname": "example.com"})
 
     assert response.status_code == expected_status
+    assert response.headers["cache-control"] == "no-store"
     body = response.json()
-    assert body["error"]["kind"] == kind
-    if expected_status == 200:
-        assert "hostname" in body
-    else:
-        assert set(body) == {"error"}
-        assert set(body["error"]) == {"kind", "message", "details"}
+    assert body == {
+        "error": {
+            "kind": kind,
+            "message": EXPECTED_PUBLIC_MESSAGES[kind],
+            "details": None,
+        }
+    }
+    assert set(body) == {"error"}
+    assert set(body["error"]) == {"kind", "message", "details"}
+    assert body["error"]["details"] is None
+    for marker in RAW_DIAGNOSTIC_MARKERS:
+        assert marker not in response.text
 
 
 def test_create_app_does_not_read_environment_until_startup(
@@ -224,30 +294,86 @@ def test_v1_check_returns_check_response(client: TestClient) -> None:
     assert body["error"] is None
 
 
-@pytest.mark.parametrize("kind", sorted(CERTIFICATE_ERROR_KINDS))
-def test_every_certificate_finding_stays_200(client: TestClient, kind: ErrorKind) -> None:
-    """A finding is a successful answer: 200 with verified=false, never an error."""
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
+@pytest.mark.parametrize(
+    ("kind", "expected_hostname_verified"),
+    [
+        ("expired", None),
+        ("hostname_mismatch", False),
+        ("certificate_invalid", None),
+    ],
+)
+def test_every_certificate_finding_stays_200(
+    client: TestClient,
+    path: str,
+    kind: ErrorKind,
+    expected_hostname_verified: bool | None,
+) -> None:
+    """Findings keep CheckResponse, metadata and tri-state, with public wording."""
+    assert set(sorted(CERTIFICATE_ERROR_KINDS)) == {
+        "certificate_invalid",
+        "expired",
+        "hostname_mismatch",
+    }
     fake = CheckResult(
-        hostname="example.com", verified=False, error=CheckError(kind=kind, message="x")
+        hostname="example.com",
+        verified=False,
+        hostname_verified=expected_hostname_verified,
+        subject="CN=STRUCTURED_SUBJECT",
+        issuer="O=STRUCTURED_ISSUER",
+        not_before=datetime(2020, 1, 1, tzinfo=UTC),
+        not_after=datetime(2021, 1, 1, tzinfo=UTC),
+        days_remaining=-1800,
+        error=CheckError(kind=kind, message=SYNTHETIC_FINDING_DIAGNOSTIC),
     )
     with patch("app.main.check_certificate", return_value=fake):
-        response = client.post("/v1/check", json={"hostname": "example.com"})
+        response = client.post(path, json={"hostname": "example.com"})
 
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
     body = response.json()
+    assert set(body) == {
+        "hostname",
+        "verified",
+        "hostname_verified",
+        "subject",
+        "issuer",
+        "not_before",
+        "not_after",
+        "days_remaining",
+        "error",
+    }
+    assert body["hostname"] == "example.com"
     assert body["verified"] is False
-    assert body["error"]["kind"] == kind
+    assert body["hostname_verified"] is expected_hostname_verified
+    assert body["subject"] == "CN=STRUCTURED_SUBJECT"
+    assert body["issuer"] == "O=STRUCTURED_ISSUER"
+    assert body["not_before"].startswith("2020-01-01T00:00:00")
+    assert body["not_after"].startswith("2021-01-01T00:00:00")
+    assert body["days_remaining"] == -1800
+    assert body["error"] == {
+        "kind": kind,
+        "message": EXPECTED_PUBLIC_MESSAGES[kind],
+    }
+    assert "details" not in body["error"]
+    assert SYNTHETIC_FINDING_DIAGNOSTIC not in response.text
+    for marker in FINDING_DIAGNOSTIC_MARKERS:
+        assert marker not in response.text
+    assert fake.error is not None
+    assert fake.error.kind == kind
+    assert fake.error.message == SYNTHETIC_FINDING_DIAGNOSTIC
 
 
 def test_infrastructure_failure_uses_the_error_envelope(client: TestClient) -> None:
     fake = CheckResult(
         hostname="example.com",
-        error=CheckError(kind="dns_failure", message="DNS resolution failed"),
+        error=CheckError(kind="dns_failure", message=SYNTHETIC_RAW_DIAGNOSTIC),
     )
     with patch("app.main.check_certificate", return_value=fake):
         response = client.post("/v1/check", json={"hostname": "example.com"})
 
     assert response.status_code == 502
+    assert response.headers["cache-control"] == "no-store"
     assert response.json() == {
         "error": {
             "kind": "dns_failure",
@@ -255,6 +381,8 @@ def test_infrastructure_failure_uses_the_error_envelope(client: TestClient) -> N
             "details": None,
         }
     }
+    for marker in RAW_DIAGNOSTIC_MARKERS:
+        assert marker not in response.text
 
 
 def test_legacy_alias_matches_the_canonical_path(client: TestClient) -> None:
@@ -270,12 +398,19 @@ def test_legacy_alias_matches_the_canonical_path(client: TestClient) -> None:
 def test_legacy_alias_uses_the_error_envelope_on_failure(client: TestClient) -> None:
     fake = CheckResult(
         hostname="localhost",
-        error=CheckError(kind="blocked_destination", message="loopback"),
+        error=CheckError(kind="blocked_destination", message=SYNTHETIC_RAW_DIAGNOSTIC),
     )
     with patch("app.main.check_certificate", return_value=fake):
         response = client.post("/check", json={"hostname": "localhost"})
 
     assert response.status_code == 403
+    assert response.json() == {
+        "error": {
+            "kind": "blocked_destination",
+            "message": "destination is not permitted",
+            "details": None,
+        }
+    }
     assert set(response.json()) == {"error"}
 
 
@@ -283,7 +418,7 @@ def test_cache_control_is_no_store_on_inspection_responses(client: TestClient) -
     verified = CheckResult(hostname="example.com", verified=True, hostname_verified=True)
     blocked = CheckResult(
         hostname="localhost",
-        error=CheckError(kind="blocked_destination", message="loopback"),
+        error=CheckError(kind="blocked_destination", message=SYNTHETIC_RAW_DIAGNOSTIC),
     )
     with patch("app.main.check_certificate", return_value=verified):
         ok = client.post("/v1/check", json={"hostname": "example.com"})
@@ -323,7 +458,9 @@ def test_openapi_documents_the_envelope_for_every_failure_status(
 
 @pytest.mark.parametrize("path", ["/v1/check", "/check"])
 def test_dns_capacity_exceeded_returns_capacity_retry_after(client: TestClient, path: str) -> None:
-    message = "DNS subsystem at capacity (32 concurrent calls); try again shortly"
+    message = (
+        "DNS subsystem at capacity (32 concurrent calls); resolver.internal.example 10.23.45.67"
+    )
     fake = CheckResult(
         hostname="example.com",
         error=CheckError(kind="dns_capacity_exceeded", message=message),
@@ -335,7 +472,7 @@ def test_dns_capacity_exceeded_returns_capacity_retry_after(client: TestClient, 
     assert response.json() == {
         "error": {
             "kind": "dns_capacity_exceeded",
-            "message": message,
+            "message": "DNS resolution capacity exhausted; retry shortly",
             "details": None,
         }
     }
@@ -343,6 +480,8 @@ def test_dns_capacity_exceeded_returns_capacity_retry_after(client: TestClient, 
     retry_after = response.headers["retry-after"]
     assert re.fullmatch(r"[1-9][0-9]*", retry_after)
     assert retry_after == str(CONCURRENCY_RETRY_AFTER_SECONDS)
+    assert "32 concurrent calls" not in response.text
+    assert "10.23.45.67" not in response.text
 
 
 @pytest.mark.parametrize("path", ["/v1/check", "/check"])
@@ -359,7 +498,7 @@ def test_dns_capacity_exceeded_returns_capacity_retry_after(client: TestClient, 
 def test_non_capacity_inspection_failures_omit_retry_after(
     client: TestClient, path: str, kind: ErrorKind, expected_status: int
 ) -> None:
-    message = f"{kind} stub"
+    message = f"SYNTHETIC_{kind}_INTERNAL 10.23.45.67 resolver.internal.example"
     fake = CheckResult(
         hostname="example.com",
         error=CheckError(kind=kind, message=message),
@@ -368,9 +507,16 @@ def test_non_capacity_inspection_failures_omit_retry_after(
         response = client.post(path, json={"hostname": "example.com"})
 
     assert response.status_code == expected_status
-    assert response.json() == {"error": {"kind": kind, "message": message, "details": None}}
+    assert response.json() == {
+        "error": {
+            "kind": kind,
+            "message": EXPECTED_PUBLIC_MESSAGES[kind],
+            "details": None,
+        }
+    }
     assert response.headers["cache-control"] == "no-store"
     assert "retry-after" not in response.headers
+    assert message not in response.text
 
 
 def test_openapi_marks_only_the_legacy_path_deprecated(client: TestClient) -> None:
