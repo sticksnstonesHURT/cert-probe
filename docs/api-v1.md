@@ -619,8 +619,48 @@ fails during lifespan startup (`app/logging.py`).
 | `TLS_CHECKER_ENABLE_DOCS` | unset | `"1"` enables `/docs` and `/redoc`; `/openapi.json` is always on |
 | `TLS_CHECKER_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 
-The four timeout variables are also read by the CLI, so a value set for the service applies
-to `probe` as well unless a CLI flag overrides it.
+The API reads its process environment at startup. A nonempty value overrides the
+default. Unset or blank values use the defaults above. The CLI also reads the four
+timeouts from its own environment unless overridden by flags.
+
+Treat the per-IP refill rate, burst allowance and concurrent inspection limit as
+abuse controls. Raising them permits more work. Allow only trusted browser origins
+for CORS. Leave interactive docs unset unless you intend to expose them.
+`TLS_CHECKER_ENABLE_DOCS=0` is invalid.
+
+### Local execution
+
+The [example environment](../.env.example) lists the defaults as comments.
+Cert Probe does not load it or `.env` automatically. To change the DNS timeout
+for a local server, export it in the shell that starts the process.
+
+```bash
+export TLS_CHECKER_DNS_TIMEOUT=4.0
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+### Docker Compose
+
+**Simply copying `.env.example` to `.env` does not configure the running container
+under the base [compose.yaml](../compose.yaml).** Compose can use `.env` for
+interpolation, but the base service does not forward these settings.
+
+To pass the same value into the container, create a local `compose.override.yaml`
+beside `compose.yaml` with this service override.
+
+```yaml
+services:
+  cert-probe:
+    environment:
+      TLS_CHECKER_DNS_TIMEOUT: "4.0"
+```
+
+Alternatively, replace the `environment` block with `env_file: [./.env]` under
+`cert-probe`. Use a dedicated `.env` containing only intended API settings and
+uncomment the desired assignments. Run `docker compose up -d` from the project
+root to apply the override and recreate the container when settings change.
+
+### Test-only settings and validation
 
 Test-only variables — `TLS_CHECKER_TEST_MODE`, `TLS_CHECKER_FIXTURE_HOSTNAME`,
 `TLS_CHECKER_FIXTURE_IP`, `TLS_CHECKER_ADDITIONAL_CA_FILE` — fail closed: setting any of them
