@@ -17,6 +17,7 @@ from app.abuse import (
 from app.checker import CheckResult
 from app.config import Settings
 from app.main import create_app
+from app.middleware import SECURITY_HEADERS
 
 VERIFIED = CheckResult(hostname="example.com", verified=True, hostname_verified=True)
 PAYLOAD = {"hostname": "example.com"}
@@ -206,17 +207,32 @@ def test_slot_is_released_after_a_successful_inspection() -> None:
         assert client.app.state.concurrency.in_flight == 0  # type: ignore[attr-defined]
 
 
-def test_slot_is_released_when_the_inspection_raises() -> None:
+@pytest.mark.parametrize("path", ["/v1/check", "/check"])
+def test_slot_is_released_when_the_inspection_raises(path: str) -> None:
     """The finally block must run when the handler fails, not only when it returns."""
     settings = Settings(rate_limit_burst=10, max_concurrent_inspections=1)
     app = create_app(settings)
     with TestClient(app, raise_server_exceptions=False) as client:
         with patch("app.main.check_certificate", side_effect=RuntimeError("boom")):
-            assert client.post("/v1/check", json=PAYLOAD).status_code == 500
+            failed = client.post(path, json=PAYLOAD, headers={"X-Request-ID": "slot-500"})
+        assert failed.status_code == 500
+        assert failed.json() == {
+            "error": {
+                "kind": "internal_error",
+                "message": "internal server error; see server logs",
+                "details": None,
+            }
+        }
+        assert failed.headers.get_list("x-request-id") == ["slot-500"]
+        assert failed.headers.get_list("cache-control") == ["no-store"]
+        for name, value in SECURITY_HEADERS.items():
+            assert failed.headers.get_list(name) == [value]
         assert client.app.state.concurrency.in_flight == 0  # type: ignore[attr-defined]
 
         with patch("app.main.check_certificate", return_value=VERIFIED):
-            assert client.post("/v1/check", json=PAYLOAD).status_code == 200
+            recovered = client.post(path, json=PAYLOAD)
+        assert recovered.status_code == 200
+        assert client.app.state.concurrency.in_flight == 0  # type: ignore[attr-defined]
 
 
 def test_forwarded_for_header_does_not_earn_a_second_bucket(

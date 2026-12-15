@@ -449,17 +449,32 @@ process**:
   non-http(s) scheme is a `ConfigError` that aborts the process. A trailing slash is
   normalised away.
 - Methods: `GET`, `POST`, `OPTIONS`. Headers: `Content-Type`, `X-Request-ID`.
-  Exposed: `X-Request-ID`.
+  Exposed for allowed origins: `Retry-After, X-Request-ID`.
 - `allow_credentials` is **false**: there are no cookies or credentials (D7).
 - Preflight responses cached with `Access-Control-Max-Age: 600`.
 
-CORS is the outermost layer, so its headers also reach `413` and application-handled error
-responses; an unhandled exception answered by the outer server-error handler may not carry
-them (current implementation gap).
+Actual requests from an exact allowed origin (using Starlette's first-value lookup when
+`Origin` is repeated) receive `Access-Control-Allow-Origin: <origin>` from Starlette and a
+single `Access-Control-Expose-Headers: Retry-After, X-Request-ID` from
+`RequestContextMiddleware`. Denied origins, absent `Origin` headers and disabled CORS receive
+neither `Access-Control-Allow-Origin` nor `Access-Control-Expose-Headers`. Browser exposure
+metadata never manufactures an actual `Retry-After` response header; it only makes the real
+header readable when present.
 
-One deliberate exception to the envelope contract: Starlette rejects a preflight from a
-non-allowed origin itself, with a plain-text `400` and no CORS headers. A browser surfaces
-that as a CORS failure; it is not an inspection response and never reaches our handlers.
+CORS is the outermost layer, so its headers also reach `413` and application-handled error
+responses, including unexpected application `500` envelopes generated before response
+transmission starts. If response transmission has already started, no replacement response is
+generated.
+
+Preflight requests are short-circuited by Starlette's `CORSMiddleware` before the application
+request-context wrapper. They never invoke inspection and do not carry the application
+`X-Request-ID`, security headers or `Access-Control-Expose-Headers`. An allowed preflight
+returns plain-text `200` with the matching `Access-Control-Allow-Origin`. A preflight from a
+disallowed origin returns plain-text `400` without `Access-Control-Allow-Origin`. A preflight
+from an allowed origin rejected for other reasons, such as a disallowed method or header, may
+retain `Access-Control-Allow-Origin`. Informational preflight headers may remain present on
+rejected requests. Ordinary `OPTIONS` requests without complete preflight headers follow
+normal application routing.
 
 Note: if the frontend is served from the same origin as the API through one reverse proxy,
 CORS is not exercised in production at all. It exists for local development and any
@@ -478,22 +493,37 @@ split-origin staging deployment.
   application's own middleware and answers with plain text, so the body would not match the
   contract and would carry no headers. The limit also counts bytes as they arrive, so a
   chunked upload without `Content-Length` cannot bypass it.
-- **`X-Request-ID`:** present on normal application and middleware-handled responses,
-  including probes and `413`. A client-supplied value is echoed only when the whole value
-  matches `[A-Za-z0-9._-]{1,128}`; anything else is replaced by a generated UUID4, and the
-  value is written to the application inspection summary line for requests that reach the
-  check handler. Responses short-circuited before the request-context middleware (such as a
-  CORS preflight) and an unhandled-exception `500` answered by the outer server-error handler
-  may omit this header (current implementation gap). Bounding and restricting the value
-  prevents log injection; the accepted character set still lets a client choose the
-  correlation ID.
+- **`X-Request-ID`:** assigned by `RequestContextMiddleware` and present on application
+  responses including probes, `413`, application-handled errors and unexpected application
+  `500` responses generated before response transmission starts. A client-supplied value is
+  echoed only when the whole value matches `[A-Za-z0-9._-]{1,128}`; anything else is replaced
+  by a generated UUID4. The normalized value is written to the application inspection summary
+  line and to the `app.errors` unexpected-exception log record. Preflight responses
+  short-circuited by CORS before this middleware do not receive an application request ID.
+  Bounding and restricting the value prevents log injection; the accepted character set still
+  lets a client choose the correlation ID.
 - **Security headers:** `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
-  `X-Frame-Options: DENY`, applied by `RequestContextMiddleware` to responses passing through
-  it, including probes and `413`. Responses short-circuited before it or produced by the outer
-  server-error handler for unexpected exceptions may omit them (current implementation gap).
-  HSTS and any CSP belong at the reverse proxy.
-- **`Cache-Control: no-store`** on inspection responses (Phase 1). Certificate state is
-  time-sensitive; a cached `200` would be actively misleading.
+  `X-Frame-Options: DENY`, applied by `RequestContextMiddleware` to application responses
+  passing through it, including probes, `413`, application-handled errors and unexpected
+  application `500` responses generated before transmission starts. CORS preflight responses
+  are short-circuited before this middleware and do not carry these headers. HSTS and any CSP
+  belong at the reverse proxy.
+- **`Cache-Control: no-store`** on inspection responses (Phase 1) and error envelopes.
+  Certificate state is time-sensitive; a cached `200` would be actively misleading.
+- **Unexpected application failures:** when an unexpected application exception occurs before
+  response transmission starts, `RequestContextMiddleware` sends the generic `500` envelope
+  through the same request-context and CORS header wrappers, then re-raises the original
+  exception. The registered `app.errors` handler logs one traceback record containing the HTTP
+  method, path, normalized request ID and original exception `exc_info`; Starlette suppresses
+  a duplicate response. The public body is always:
+
+  ```json
+  {"error": {"kind": "internal_error", "message": "internal server error; see server logs", "details": null}}
+  ```
+
+  If response transmission has already started or the underlying send fails, no replacement
+  response or error body is generated. Cancellation, client disconnects and transport
+  failures retain their original propagation.
 
 ---
 

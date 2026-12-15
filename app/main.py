@@ -224,16 +224,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Order matters: add_middleware inserts at the front, so the last one added is
     # outermost. CORS wraps everything (its headers must reach 413s too), then
-    # request correlation, then the body limit.
+    # request correlation (which also adds the CORS exposure header for allowed
+    # origins), then the body limit.
     api.add_middleware(BodyLimitMiddleware, max_body_size=MAX_BODY_SIZE_BYTES)
-    api.add_middleware(RequestContextMiddleware)
+    api.add_middleware(RequestContextMiddleware, cors_origins=effective.cors_origins)
     if effective.cors_origins:
         api.add_middleware(
             CORSMiddleware,
             allow_origins=list(effective.cors_origins),
             allow_methods=["GET", "POST", "OPTIONS"],
             allow_headers=["Content-Type", "X-Request-ID"],
-            expose_headers=["X-Request-ID"],
             # No cookies or credentials are used by this API.
             allow_credentials=False,
             max_age=600,

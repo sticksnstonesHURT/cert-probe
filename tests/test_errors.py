@@ -6,6 +6,7 @@ import logging
 from collections.abc import Iterator
 from typing import get_args
 from unittest.mock import patch
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -96,25 +97,75 @@ def test_internal_error_hides_traceback(client_no_raise: TestClient) -> None:
         response = client_no_raise.post("/check", json={"hostname": "example.com"})
 
     assert response.status_code == 500
-    body = response.json()
-    assert body["error"]["kind"] == "internal_error"
-    assert body["error"]["message"] == "internal server error; see server logs"
-    assert body["error"]["details"] is None
+    assert response.json() == {
+        "error": {
+            "kind": "internal_error",
+            "message": "internal server error; see server logs",
+            "details": None,
+        }
+    }
     text = response.text
     assert "RuntimeError" not in text
     assert "boom" not in text
     assert "Traceback" not in text
 
 
-def test_internal_error_is_logged(
+def test_internal_error_is_logged_once_with_request_id_and_original_exception(
     client_no_raise: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.ERROR, logger="app.errors")
-    with patch("app.main.check_certificate", side_effect=RuntimeError("boom")):
-        response = client_no_raise.post("/check", json={"hostname": "example.com"})
+    with patch("app.main.check_certificate", side_effect=RuntimeError("boom-secret")):
+        response = client_no_raise.post(
+            "/check",
+            json={"hostname": "example.com"},
+            headers={"X-Request-ID": "trace-500"},
+        )
 
     assert response.status_code == 500
-    assert any("unhandled exception" in r.message and "/check" in r.message for r in caplog.records)
+    assert response.headers["x-request-id"] == "trace-500"
+    records = [r for r in caplog.records if r.name == "app.errors"]
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert "unhandled exception" in message
+    assert "POST" in message and "/check" in message
+    assert "request_id=trace-500" in message
+    assert records[0].exc_info is not None
+    exc_type, exc_value, exc_tb = records[0].exc_info
+    assert exc_type is RuntimeError
+    assert isinstance(exc_value, RuntimeError)
+    assert str(exc_value) == "boom-secret"
+    assert exc_tb is not None
+
+
+def test_invalid_request_id_is_replaced_and_not_copied_into_exception_log(
+    client_no_raise: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    supplied = "not a valid request id"
+    caplog.set_level(logging.ERROR, logger="app.errors")
+    with patch("app.main.check_certificate", side_effect=RuntimeError("boom")):
+        response = client_no_raise.post(
+            "/v1/check",
+            json={"hostname": "example.com"},
+            headers={"X-Request-ID": supplied},
+        )
+
+    assert response.status_code == 500
+    echoed = response.headers["x-request-id"]
+    assert echoed != supplied
+    assert UUID(echoed).version == 4
+    records = [r for r in caplog.records if r.name == "app.errors"]
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert f"request_id={echoed}" in message
+    assert supplied not in message
+
+
+def test_default_testclient_propagates_original_unexpected_exception(
+    client: TestClient,
+) -> None:
+    with patch("app.main.check_certificate", side_effect=RuntimeError("propagate-me")):
+        with pytest.raises(RuntimeError, match="propagate-me"):
+            client.post("/check", json={"hostname": "example.com"})
 
 
 # --- findings keep CheckResponse; every failure uses the envelope ---
