@@ -32,7 +32,7 @@ IT_FILES   := -f compose.yaml -f compose.test.yaml -f compose.proxy-test.yaml \
 IT_COMPOSE := $(COMPOSE) -p $(IT_PROJECT) $(IT_FILES)
 IT_API_URL   ?= http://127.0.0.1:8000
 IT_PROXY_URL ?= http://127.0.0.1:8080
-# CI builds the image from the shared GHA cache and sets this to skip a second build.
+# CI loads the smoke-tested image and checks the running container before pytest.
 IT_IMAGE_PREPARED ?=
 
 .PHONY: help check format test openapi build rebuild up down restart ps logs shell \
@@ -246,6 +246,11 @@ integration:
 >@trap '$(IT_COMPOSE) down -v --remove-orphans >/dev/null 2>&1 || true' EXIT; \
 >  $(IT_COMPOSE) up -d --wait --wait-timeout 180 \
 >    || { echo ">>> integration: stack failed to start; logs follow" >&2; $(IT_COMPOSE) logs --no-color; exit 1; }; \
+>  if [ -n "$$IT_EXPECTED_IMAGE_ID" ]; then \
+>    actual=$$(docker inspect --format '{{.Image}}' $(SERVICE)) || exit 1; \
+>    [ "$$actual" = "$$IT_EXPECTED_IMAGE_ID" ] || { echo "integration: unexpected image $$actual" >&2; exit 1; }; \
+>    echo ">>> integration: verified $$actual"; \
+>  fi; \
 >  echo ">>> integration: tests"; \
 >  CERT_PROBE_API_URL=$(IT_API_URL) CERT_PROBE_PROXY_URL=$(IT_PROXY_URL) \
 >    uv run pytest -m integration -q \
