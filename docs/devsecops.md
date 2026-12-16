@@ -57,10 +57,66 @@ sha256sum --check SHA256SUMS
 Require both archives to report `OK`. Stop on failure. Checksums detect
 corruption but cannot authenticate a publisher if the manifest is replaced.
 
+## Locked dependencies and quality
+
+CI runs `uv sync --locked` before the same Ruff formatting and lint checks,
+mypy and pytest as `make check`. We omit `pytest-cov` because no coverage
+report or threshold is required. Dependabot monitors advisories and proposes
+updates. The read-only `Pipeline / Dependency vulnerability scan` checks each
+PR and publication lockfile alongside quality. Both jobs must pass before
+either architecture builds or pushes. Branch protection for the scan waits
+until 3F. Until then the owner checks its result before merging.
+
+From the repository root with Docker and Python 3, run in a subshell.
+Only the lockfile and then the JSON report enter the respective containers.
+Both commands disable repository configuration and ignore files.
+
+```bash
+(
+export RUNNER_TEMP="$(mktemp -d)" || exit 1
+echo "Report directory: $RUNNER_TEMP"
+set -eu
+image=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+test -f uv.lock && test ! -L uv.lock || { echo "Expected a regular uv.lock" >&2; exit 1; }
+report="$RUNNER_TEMP/trivy-uv.json"
+docker run --rm -v "$PWD/uv.lock:/uv.lock:ro" "$image" fs \
+  --config="" --ignorefile="" --scanners vuln --include-dev-deps \
+  --no-progress --format json --list-all-pkgs /uv.lock > "$report"
+python3 -c '
+import json, sys
+with open(sys.argv[1]) as report:
+    results = json.load(report).get("Results") or []
+if not any(r.get("Type") == "uv" and r.get("Packages") for r in results):
+    sys.exit("Trivy found no uv packages in uv.lock")
+' "$report"
+docker run --rm -v "$report:/report.json:ro" "$image" convert \
+  --config="" --ignorefile="" --format table \
+  --severity HIGH,CRITICAL --exit-code 1 /report.json
+echo "uv.lock: no HIGH or CRITICAL vulnerabilities found"
+)
+```
+
+Trivy checks locked runtime, development and transitive packages against
+known advisories. The JSON retains all severities. Conversion blocks HIGH
+and CRITICAL findings even without fixes. Missing input, zero discovered
+packages, database download errors and scanner failures also block builds.
+This scan cannot establish reachability or cover OS packages and final
+artifacts. When upgrading, verify the official release and multi-platform
+index digest with `docker buildx imagetools inspect aquasec/trivy:<version>`,
+update both pins together and retest discovery and failure cases.
+
+For an unfixed transitive or development finding, first try upgrading or
+removing the dependency. If unavoidable, the owner must review a separate PR
+documenting the advisory, affected package and version, exposure, mitigation,
+owner and expiry. Any temporary exception must match only that finding,
+expire automatically and retain the original report. The gate stays closed
+until an explicit exception is implemented and tested. Never disable a whole
+severity or suppress all unfixed findings.
+
 ## Planned controls
 
-- **Phase 3.** Keep locked quality checks. Add dependency and infrastructure
-  scans using Trivy by default, SAST and selected Ruff security rules. Check
+- **Phase 3.** Add Trivy infrastructure scans, SAST and selected Ruff security
+  rules. Defer SARIF and scheduled scans until 3F. Check
   for gaps in native secret detection. In 3F review permissions and pins,
   then require new checks only after verifying stable names on PRs.
 - **Phase 4.** Decide where evidence lives and how to trust it. Protect
