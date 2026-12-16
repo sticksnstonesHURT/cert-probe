@@ -248,7 +248,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=sha,format=short
+            type=sha,format=long
           flavor: |
             suffix=-${{ matrix.arch }}
           labels: |
@@ -311,9 +311,14 @@ jobs:
         id: push
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          tag=$(printf '%s\n' "$TAGS" | head -n1)
+          tag="ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA-$ARCH"
+          if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ || "$TAGS" != "$tag" ]]; then
+            echo "::error::expected exactly one full commit and architecture tag"
+            exit 1
+          fi
           echo "pushing $tag"
           docker push "$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
