@@ -52,12 +52,14 @@ COPY app ./app
 # ---------- Stage 2: runtime ----------
 FROM ${PYTHON_IMAGE} AS runtime
 
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
 # Non-root runtime user (UID/GID 10001).
 #   --create-home   : /home/app becomes HOME, owned 10001:10001, writable
 #   --shell <nologin> : no interactive login; verified in pre-check
 #   --no-user-group : (implicit) we use groupadd --gid 10001 separately so
 #                     UID and GID are both fixed
-RUN groupadd --gid 10001 app \
+RUN install -d -m 0755 /licenses && groupadd --gid 10001 app \
  && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/app \
             --shell /usr/sbin/nologin app
 
@@ -68,6 +70,7 @@ WORKDIR /app
 # and venv remain root-owned so a compromised process cannot modify them.
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/app /app/app
+COPY --chmod=0444 LICENSE /licenses/LICENSE
 
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
