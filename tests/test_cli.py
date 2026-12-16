@@ -353,7 +353,7 @@ def test_cli_import_graph_excludes_the_web_stack_and_app_logging() -> None:
     forbidden = ("fastapi", "starlette", "uvicorn", "app.main", "app.errors", "app.logging")
     code = f"import sys, cli.main;print(','.join(m for m in {forbidden!r} if m in sys.modules))"
 
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603  # Current interpreter runs a fixed import check.
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
 

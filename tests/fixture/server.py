@@ -50,7 +50,7 @@ def main() -> None:
     delay_s = _DELAY_MS / 1000.0
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(("0.0.0.0", _LISTEN_PORT))
+    sock.bind(("0.0.0.0", _LISTEN_PORT))  # noqa: S104  # Peer containers connect to this TLS fixture.
     sock.listen(_LISTEN_BACKLOG)
     print(
         f"fixture listening on :{_LISTEN_PORT} cert={_CERT_FILE} delay_ms={_DELAY_MS}", flush=True

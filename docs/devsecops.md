@@ -20,7 +20,7 @@ tag ruleset status through GitHub API readback on 2026-12-16.
 | Secret scanning, push protection and private vulnerability reporting | All enabled. |
 | Actions | Enabled, all actions allowed, default token read-only, workflow PR approval disabled. |
 | Public fork workflow approval | First-time contributors. Treat all PR code as untrusted. |
-| Full SHA enforcement | Enabled. All 20 external action references use full commit SHAs. Both reusable workflow calls are local. |
+| Full SHA enforcement | Enabled. External actions use full commit SHAs. Both reusable workflow calls are local. |
 
 ## Checks and trust boundaries
 
@@ -113,11 +113,32 @@ expire automatically and retain the original report. The gate stays closed
 until an explicit exception is implemented and tested. Never disable a whole
 severity or suppress all unfixed findings.
 
+## Static application security testing
+
+Ruff's full `S` rule family runs in `make check` and the blocking CI quality
+job. Only `tests/**/*.py` exempts `S101` for pytest assertions. Intentional
+test addresses, fixture binds and subprocess calls use line-specific
+`S104`, `S603` or `S607` exemptions with reasons. Production and tooling
+paths have no such exemptions.
+
+`codeql.yml` analyzes Python and GitHub Actions separately with
+`security-extended` and no build. It runs on PRs targeting `main`, pushes
+to `main`, Wednesdays at 03:23 UTC and manual dispatch. Only superseded
+runs for the same PR are cancelled. Each job reads source and uploads
+results to GitHub Code Scanning without publication permissions.
+
+On the first PR, confirm both language uploads and review alerts in
+GitHub Security. The owner traces each finding to its source, checks
+reachability and impact, and fixes confirmed issues or records evidence
+for a false positive or time-limited exception. Investigate missing uploads
+as scan failures. A successful analysis can still report alerts. Static
+checks cannot establish runtime safety. Review alerts manually until
+code-scanning merge protection is configured in 3F.
+
 ## Planned controls
 
-- **Phase 3.** Add Trivy infrastructure scans, SAST and selected Ruff security
-  rules. Defer SARIF and scheduled scans until 3F. Check
-  for gaps in native secret detection. In 3F review permissions and pins,
+- **Phase 3.** Add Trivy infrastructure scans and check for gaps in native
+  secret detection. In 3F review permissions and pins,
   then require new checks only after verifying stable names on PRs.
 - **Phase 4.** Decide where evidence lives and how to trust it. Protect
   artifact identity, test final images and CLI archives on both architectures,

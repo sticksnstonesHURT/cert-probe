@@ -213,7 +213,7 @@ def test_generator_import_does_not_construct_app_or_mutate_environment() -> None
             "TLS_CHECKER_LOG_LEVEL": "LOUD",
         }
     )
-    completed = subprocess.run(
+    completed = subprocess.run(  # noqa: S603  # Current interpreter runs a test-owned script.
         [sys.executable, "-c", script],
         cwd=REPO_ROOT,
         env=env,
@@ -245,7 +245,7 @@ def test_generator_scrubs_invalid_inherited_environment(tmp_path: Path) -> None:
             "TLS_CHECKER_LOG_LEVEL": "LOUD",
         }
     )
-    completed = subprocess.run(
+    completed = subprocess.run(  # noqa: S603  # Current interpreter runs a test-owned script.
         [sys.executable, "-c", script],
         cwd=REPO_ROOT,
         env=env,

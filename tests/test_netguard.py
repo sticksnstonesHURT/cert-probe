@@ -46,7 +46,7 @@ def _getaddrinfo_result(ip: str, port: int = 443) -> list[tuple]:
         "224.0.0.1",
         "ff02::1",
         "240.0.0.1",
-        "0.0.0.0",
+        "0.0.0.0",  # noqa: S104  # Unspecified destination rejection case.
         "::",
     ],
 )
@@ -246,7 +246,7 @@ def test_local_allowed_still_rejects_multicast(ip: str) -> None:
     )
 
 
-@pytest.mark.parametrize("ip", ["0.0.0.0", "::"])
+@pytest.mark.parametrize("ip", ["0.0.0.0", "::"])  # noqa: S104  # Still blocked in local mode.
 def test_local_allowed_still_rejects_unspecified(ip: str) -> None:
     address = ipaddress.ip_address(ip)
     assert (

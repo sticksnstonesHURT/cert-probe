@@ -92,7 +92,7 @@ def test_hostname_over_maximum_length_is_rejected() -> None:
         ("::1", "bare IPv6"),
         ("[::1]", "bracketed IPv6"),
         ("127.0.0.1", "IPv4 literal"),
-        ("0.0.0.0", "wildcard IPv4 literal"),
+        ("0.0.0.0", "wildcard IPv4 literal"),  # noqa: S104  # Invalid hostname input.
         ("*.example.com", "wildcard"),
         ("example..com", "empty label"),
         (".example.com", "leading dot"),
