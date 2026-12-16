@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
 # Build the standalone `probe` executable inside a manylinux_2_28 container.
 #
-# Run by the `cli-binaries` job in .github/workflows/release.yml, and runnable
-# locally with the same command:
-#
-#   uv export --frozen --no-dev --no-emit-project --no-hashes \
-#       --format requirements-txt -o /tmp/requirements-build.txt
-#   docker run --rm --user "$(id -u):$(id -g)" \
-#       -v "$PWD:/src" -v /tmp/requirements-build.txt:/tmp/requirements-build.txt:ro \
-#       -w /src quay.io/pypa/manylinux_2_28_aarch64@sha256:<digest> \
-#       bash packaging/build-cli.sh arm64
+# release.yml mounts a staged source tree read-only and a fresh output directory.
+# Run once per disposable native builder. Only the archive leaves the container.
 #
 # Why manylinux_2_28 rather than the runner's own glibc: a PyInstaller build
 # carries its build environment's glibc requirement, so building on
@@ -17,8 +10,6 @@
 # (glibc 2.36). manylinux_2_28 pins the floor at 2.28, which is also the floor
 # cryptography itself ships against. docs/cli.md section 10.
 #
-# Requirements come from uv.lock (exported by the caller), so the dependencies
-# baked into the binary are the same ones the test suite validated.
 set -euo pipefail
 
 arch="${1:?usage: build-cli.sh <amd64|arm64>}"
@@ -30,13 +21,15 @@ readonly SYSTEM_PYTHON="/opt/python/cp312-cp312/bin/python"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-requirements="${REQUIREMENTS_FILE:-/tmp/requirements-build.txt}"
+case "$arch:$(uname -m)" in
+    amd64:x86_64|arm64:aarch64) ;;
+    *) echo "::error::expected a native builder for $arch" >&2; exit 1 ;;
+esac
 dist_dir="${DIST_DIR:-$root/dist}"
 venv="/tmp/pyi-venv"
-if [ ! -f "$requirements" ]; then
-    echo "::error::requirements file not found: $requirements" >&2
-    exit 1
-fi
+version="$("$SYSTEM_PYTHON" -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+[[ "$(cat .python-version)" == 3.12 ]] || exit 1
 
 echo "== building probe for linux/$arch =="
 "$SYSTEM_PYTHON" --version
@@ -54,19 +47,14 @@ bootstrap=/tmp/uv-bootstrap
 
 export UV_PYTHON_INSTALL_DIR=/tmp/uv-python
 export UV_CACHE_DIR=/tmp/uv-cache
-"$bootstrap/bin/uv" venv --managed-python --python 3.12 /tmp/pyi-venv
-"$bootstrap/bin/uv" pip install --quiet \
-    --python /tmp/pyi-venv/bin/python \
-    -r "$requirements" "pyinstaller==${PYINSTALLER_VERSION}"
+export UV_PROJECT_ENVIRONMENT="$venv"
+"$bootstrap/bin/uv" sync --managed-python --python 3.12 --locked --no-dev --no-install-project
+"$bootstrap/bin/uv" pip install --quiet --python "$venv/bin/python" "pyinstaller==${PYINSTALLER_VERSION}"
 
 echo "== build interpreter =="
-/tmp/pyi-venv/bin/python --version
-
-version="$(PYTHONPATH="$root" "$venv/bin/python" -c \
-    'from app.version import APP_VERSION; print(APP_VERSION)')"
+"$venv/bin/python" --version
 echo "== version $version =="
 
-rm -rf /tmp/pyi-dist /tmp/pyi-build
 if ! "$venv/bin/python" -m PyInstaller --noconfirm --clean \
     --distpath /tmp/pyi-dist \
     --workpath /tmp/pyi-build \
@@ -76,10 +64,12 @@ if ! "$venv/bin/python" -m PyInstaller --noconfirm --clean \
     exit 1
 fi
 
-# The artifact must actually run: proves the freeze is complete and that the
-# web stack was not pulled in.
-echo "== smoke: built binary =="
-/tmp/pyi-dist/probe/probe --version
+install -m 0644 LICENSE /tmp/pyi-dist/probe/LICENSE
+actual=$(/tmp/pyi-dist/probe/probe --version)
+if [[ "$actual" != "probe (cert-probe) $version" ]]; then
+    echo "::error::unexpected frozen CLI version: $actual" >&2
+    exit 1
+fi
 
 # glibc floor, checked across every ELF file in the tree rather than only the
 # entry point: the interpreter and extension modules carry most of the symbols.
