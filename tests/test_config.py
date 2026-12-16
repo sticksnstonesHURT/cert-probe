@@ -171,7 +171,7 @@ def test_fixture_ip_invalid_literal_rejected(bad_ip: str) -> None:
         "169.254.169.254",  # link-local
         "100.64.0.1",  # CGNAT
         "192.0.2.1",  # TEST-NET-1
-        "0.0.0.0",  # unspecified
+        "0.0.0.0",  # noqa: S104  # Reject the unspecified address.
     ],
 )
 def test_fixture_ip_non_rfc1918_rejected(bad_ip: str) -> None:

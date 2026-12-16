@@ -62,7 +62,7 @@ def _compose(
     for name in files:
         command += ["-f", name]
     command += args
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603  # Test-owned Compose arguments, no shell.
         command,
         cwd=REPO_ROOT,
         env={**os.environ, **(env or {})},
@@ -85,8 +85,8 @@ def _wait_healthy(service: str, timeout: float = STARTUP_TIMEOUT_SECONDS) -> Non
     while time.monotonic() < deadline:
         container = _container_id(service)
         if container is not None:
-            status = subprocess.run(
-                ["docker", "inspect", "--format", "{{.State.Health.Status}}", container],
+            status = subprocess.run(  # noqa: S603  # Compose supplies the container ID as one argument.
+                ["docker", "inspect", "--format", "{{.State.Health.Status}}", container],  # noqa: S607  # Use Docker from the test runner PATH.
                 capture_output=True,
                 text=True,
             )

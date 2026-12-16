@@ -419,7 +419,7 @@ def _child_environment(overrides: dict[str, str]) -> dict[str, str]:
 
 def _run_child_scenario(script: str, overrides: dict[str, str]) -> dict[str, object]:
     try:
-        completed = subprocess.run(
+        completed = subprocess.run(  # noqa: S603  # Current interpreter runs a test-owned scenario.
             [sys.executable, "-c", script],
             cwd=REPO_ROOT,
             env=_child_environment(overrides),
