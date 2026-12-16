@@ -6,15 +6,15 @@ Keep consumer commands current. Record settings as active only after readback.
 
 ## Governance baseline
 
-Repository baseline for `sticksnstonesHURT/cert-probe` on 2026-12-15 at
-`3a27c09d69f85e8a63ab7c7045abd44045550109` on `main`.
-The owner confirmed branch protection, Dependabot, Actions permissions and
-tag ruleset status through GitHub API readback on 2026-12-16.
+Workflow audit for `sticksnstonesHURT/cert-probe` on 2026-12-16 at
+`9968878bd2cbe628ff9190f6c21d0ae39ff75436` on `main`.
+GitHub API readback confirmed the current protection and Actions settings.
 
 | Control | Verified state |
 | --- | --- |
-| Public repository, default branch `main` | PRs require the four checks below and zero approvals. Branches need not be up to date. Force pushes and deletion are disabled. |
-| Administrator enforcement | Off (`enforce_admins: false`). Administrators can bypass branch protection. |
+| Public repository, default branch `main` | PRs require the eight checks below and zero approvals. Branches need not be up to date. Force pushes and deletion are disabled. |
+| Administrator enforcement | Off (`enforce_admins: false`). Administrators can bypass classic branch protection. |
+| Branch ruleset `CodeQL merge protection` (29707382) | Active on `main`. Requires CodeQL results and blocks deletion and force pushes. Repository administrators have an always-allow bypass. |
 | Tag ruleset `Protect release tags` (27465969) | Active on `refs/tags/v*`. Blocks updates, non-fast-forward changes and deletion. No bypass actors or creation restriction. |
 | Dependabot | Alerts enabled. Security updates enabled and unpaused. The owner reviews resulting PRs. |
 | Secret scanning, push protection and private vulnerability reporting | All enabled. |
@@ -24,24 +24,46 @@ tag ruleset status through GitHub API readback on 2026-12-16.
 
 ## Checks and trust boundaries
 
-All four GitHub Actions checks passed on [PR #22](https://github.com/sticksnstonesHURT/cert-probe/actions/runs/49644971950).
-Branch protection requires these exact checks from GitHub Actions (app ID `15368`).
+All eight checks below passed on [PR #27](https://github.com/sticksnstonesHURT/cert-probe/pull/27/checks).
+Branch protection requires all eight from GitHub Actions (app ID `15368`).
 
-- `Pipeline / Lint, types, tests`
-- `Pipeline / Integration tests (TLS + reverse proxy)`
-- `Pipeline / Build and smoke test (amd64)`
-- `Pipeline / Build and smoke test (arm64)`
+| Exact check name | Main branch protection |
+| --- | --- |
+| `Pipeline / Lint, types, tests` | Required |
+| `Pipeline / Integration tests (TLS + reverse proxy)` | Required |
+| `Pipeline / Build and smoke test (amd64)` | Required |
+| `Pipeline / Build and smoke test (arm64)` | Required |
+| `Pipeline / Dependency vulnerability scan` | Required |
+| `Pipeline / IaC security scan` | Required |
+| `Analyze (python)` | Required |
+| `Analyze (actions)` | Required |
 
 - **Pull requests.** `pr.yml` calls `_pipeline.yml` with read-only access
-  and `publish: false`. Keep publication credentials out of PR jobs.
+  and `publish: false`. Scans, quality and integration explicitly request
+  only contents read access. The build inherits the caller's permissions.
+  CodeQL separately requests contents read and security events write for
+  uploads. No workflow uses `pull_request_target` or persists checkout credentials.
 - **Publication.** `publish.yml` grants package write access for GHCR.
   Main pushes update the image's `main` tag. Manual dispatch can publish
   SHA-tagged images, so select a trusted ref. It does not move `main`.
-  The [baseline publication](https://github.com/sticksnstonesHURT/cert-probe/actions/runs/49645731234) succeeded.
+  The index job consumes digests from its own successful pipeline.
+  The [baseline publication](https://github.com/sticksnstonesHURT/cert-probe/actions/runs/49786374553) succeeded.
 - **Releases.** A `v*` tag triggers `release.yml`. The owner verifies the
   target commit and successful publication before tagging. Native Linux CLI
-  builds feed a privileged job that promotes the image and publishes archives
-  and checksums. Tag protection alone cannot prevent asset replacement.
+  builds use contents read access. Only the release job can write both
+  contents and packages. Tag protection alone cannot prevent asset replacement.
+
+### Workflow maintenance
+
+Weekly Dependabot groups cover `uv` and `github-actions`. Review external
+action updates as full commit SHAs. Check inline image digests separately,
+including both Trivy references and both manylinux builders. Python and uv
+production bases and proxy test images use digests. The Dockerfile frontend
+and test fixture Python base still use tags. Local `:dev` tags identify builds.
+
+Keep `queue: max` for publication and release serialization. GitHub queues
+by arrival at the concurrency group, so check for newer publications before
+retrying an older run. Only release promotion manages `latest`.
 
 ## Consumer verification today
 
@@ -64,8 +86,7 @@ mypy and pytest as `make check`. We omit `pytest-cov` because no coverage
 report or threshold is required. Dependabot monitors advisories and proposes
 updates. The read-only `Pipeline / Dependency vulnerability scan` checks each
 PR and publication lockfile alongside quality. Both jobs and IaC must pass before
-either architecture builds or pushes. Branch protection for the scan waits
-until 3F. Until then the owner checks its result before merging.
+either architecture builds or pushes.
 
 From the repository root with Docker and Python 3, run in a subshell.
 Only the lockfile and then the JSON report enter the respective containers.
@@ -127,13 +148,18 @@ to `main`, Wednesdays at 03:23 UTC and manual dispatch. Only superseded
 runs for the same PR are cancelled. Each job reads source and uploads
 results to GitHub Code Scanning without publication permissions.
 
-On the first PR, confirm both language uploads and review alerts in
+Confirm both language uploads and review alerts in
 GitHub Security. The owner traces each finding to its source, checks
 reachability and impact, and fixes confirmed issues or records evidence
 for a false positive or time-limited exception. Investigate missing uploads
 as scan failures. A successful analysis can still report alerts. Static
-checks cannot establish runtime safety. Review alerts manually until
-code-scanning merge protection is configured in 3F.
+checks cannot establish runtime safety.
+
+PR #27 also produced a separate `CodeQL` result from GitHub Advanced
+Security (app ID `57789`). It is outside the eight workflow checks.
+The two required analysis jobs check execution. The separate ruleset
+blocks merges for new CodeQL security alerts rated High or Critical
+and other alerts rated Error. Review lower-severity alerts manually.
 
 ## Secret detection
 
@@ -166,7 +192,7 @@ before retrying. If exposure is suspected, take the following steps.
 ## Infrastructure-as-code scanning
 
 `Pipeline / IaC security scan` gates both architecture builds on PRs and
-publication. Review the job before merging until branch enforcement in 3F.
+publication. Check the table above for current merge enforcement.
 Trivy checks the production `Dockerfile`. Scan `compose.yaml` and the
 security-sensitive `compose.trusted-proxy.yaml` command overlay separately.
 The latter is currently used for integration tests, not enabled by default.
@@ -245,8 +271,8 @@ Standalone deployments must configure their own probe.
 
 ## Planned controls
 
-- **Phase 3.** In 3F review permissions and pins,
-  then require new checks only after verifying stable names on PRs.
+- **Phase 3 complete.** API readback confirmed all eight required checks
+  and the active CodeQL merge ruleset on `main`.
 - **Phase 4.** Decide where evidence lives and how to trust it. Protect
   artifact identity, test final images and CLI archives on both architectures,
   scan images and artifact SBOMs, and verify signatures and provenance before
