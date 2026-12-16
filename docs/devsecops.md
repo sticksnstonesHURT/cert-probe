@@ -135,10 +135,37 @@ as scan failures. A successful analysis can still report alerts. Static
 checks cannot establish runtime safety. Review alerts manually until
 code-scanning merge protection is configured in 3F.
 
+## Secret detection
+
+On 2026-12-16, GitHub reported secret scanning and repository push protection
+enabled, with non-provider patterns and validity checks disabled. Scanning
+checks published history for supported patterns. Push protection can block
+a subset during push. These controls do not inspect local commits before push
+and can miss arbitrary high-entropy strings. Review staged changes before committing.
+
+Keep credentials outside the checkout. Local `.env` variants are ignored
+except the tracked, credential-free `.env.example`. Integration setup generates
+disposable CA and server keys under ignored `tests/fixture/certs/`. Never reuse
+them for deployment. Verify the origin of any fixture alert before dismissal.
+The workflows use GitHub's job token. Reassess coverage before introducing
+custom credentials or Phase 6 deployment secrets, or after a confirmed miss.
+Evaluate a supplementary scanner such as Gitleaks against that specific gap.
+
+If a push is blocked, remove the secret from every affected outgoing commit
+before retrying. If exposure is suspected, take the following steps.
+
+1. Revoke or rotate the credential immediately. Check access logs and replace
+   affected credentials in consuming systems.
+2. Notify the owner through [private disclosure](../SECURITY.md) without
+   copying the secret. Check commits, logs and artifacts for other copies.
+3. Remove exposed material and record remediation in the alert. Deleting a
+   file leaves history intact. Coordinate any necessary rewrite with the owner
+   and affected contributors. Force pushes are restricted and cannot erase
+   copies in forks or clones.
+
 ## Planned controls
 
-- **Phase 3.** Add Trivy infrastructure scans and check for gaps in native
-  secret detection. In 3F review permissions and pins,
+- **Phase 3.** Add Trivy infrastructure scans. In 3F review permissions and pins,
   then require new checks only after verifying stable names on PRs.
 - **Phase 4.** Decide where evidence lives and how to trust it. Protect
   artifact identity, test final images and CLI archives on both architectures,
