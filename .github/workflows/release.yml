@@ -1,10 +1,9 @@
 # Release workflow: promote an already-tested multi-arch image to versioned tags.
 #
-# Triggered by an annotated tag vX.Y.Z. Nothing is built here: the workflow
-# reads the child manifests of the sha-<short> index that publish.yml produced
-# for the tagged commit, and stitches those exact manifests under the release
-# tags. Layers, configs and platform manifests are untouched; only the index
-# wrapper is new, so its digest differs from the sha-<short> index by design.
+# A vX.Y.Z tag selects a full commit. Promote its original index by digest
+# and publish the two native CLI archives without replacing existing assets.
+# For partial uploads, review the failure and rerun only failed jobs so
+# the original CLI artifacts are reused. Conflicting bytes need a new version.
 #
 # A single global concurrency group serialises releases: two versions must never
 # interleave, and an older release must not race a newer one onto latest.
@@ -120,10 +119,12 @@ jobs:
           set -euo pipefail
 
           commit=$(git rev-parse "${GITHUB_REF}^{commit}")
-          short_sha=${commit:0:7}
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ || "$commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::tag commit must match the triggering full commit"
+            exit 1
+          fi
           echo "tag:    $TAG_NAME"
           echo "commit: $commit"
-          echo "short:  $short_sha"
 
           version=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
           echo "pyproject version: $version"
@@ -154,7 +155,6 @@ jobs:
 
           {
             echo "commit=$commit"
-            echo "short_sha=$short_sha"
             echo "version=$version"
             echo "major=$major"
             echo "minor=$minor"
@@ -166,121 +166,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Inspect published index and existing release tag
-        id: inspect
-        env:
-          REPO: ghcr.io/${{ github.repository }}
-          SHORT: ${{ steps.meta.outputs.short_sha }}
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-          repo_lc=$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')
-          source_ref="$repo_lc:sha-$SHORT"
-          version_ref="$repo_lc:$VERSION"
-
-          # 0 = exists, 1 = confirmed absent, 2 = any other error (fail closed)
-          fetch_raw() {
-            local ref=$1 out
-            if out=$(docker buildx imagetools inspect --raw "$ref" 2>&1); then
-              printf '%s' "$out"
-              return 0
-            fi
-            if grep -qiE 'not found|manifest unknown|HTTP 404|404 Not Found' <<<"$out"; then
-              return 1
-            fi
-            printf '%s\n' "$out" >&2
-            return 2
-          }
-
-          # Bounded retry for registry propagation. Only a confirmed 404 is
-          # retried; anything else is a real error and fails immediately.
-          fetch_source() {
-            local attempt status
-            for attempt in 1 2 3; do
-              status=0
-              fetch_raw "$source_ref" && return 0 || status=$?
-              if [ "$status" -eq 1 ]; then
-                echo "attempt $attempt/3: $source_ref not visible yet" >&2
-                sleep 5
-              else
-                return "$status"
-              fi
-            done
-            return 1
-          }
-
-          status=0
-          raw=$(fetch_source) || status=$?
-          if [ "$status" -eq 1 ]; then
-            echo "::error::no published index for commit $SHORT ($source_ref)"
-            echo "::error::push this commit to main and let the Publish workflow finish before tagging a release"
-            exit 1
-          fi
-          if [ "$status" -ne 0 ]; then
-            echo "::error::could not read $source_ref (registry error, not a 404)"
-            exit 1
-          fi
-
-          count=$(jq '.manifests | length' <<<"$raw")
-          if [ "$count" != "2" ]; then
-            echo "::error::$source_ref has $count manifests, expected 2"
-            exit 1
-          fi
-
-          platforms=$(jq -r '.manifests[].platform | "\(.os)/\(.architecture)"' <<<"$raw" | sort | tr '\n' ' ')
-          if [ "$platforms" != "linux/amd64 linux/arm64 " ]; then
-            echo "::error::$source_ref platforms are '$platforms', expected 'linux/amd64 linux/arm64 '"
-            exit 1
-          fi
-
-          amd64=$(jq -r '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64")][0].digest // empty' <<<"$raw")
-          arm64=$(jq -r '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="arm64")][0].digest // empty' <<<"$raw")
-          for digest in "$amd64" "$arm64"; do
-            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::invalid child digest '$digest' in $source_ref"
-              exit 1
-            fi
-          done
-          if [ "$amd64" = "$arm64" ]; then
-            echo "::error::$source_ref has identical amd64 and arm64 manifests"
-            exit 1
-          fi
-          echo "amd64 manifest: $amd64"
-          echo "arm64 manifest: $arm64"
-
-          version_state="absent"
-          status=0
-          vraw=$(fetch_raw "$version_ref") || status=$?
-          if [ "$status" -eq 0 ]; then
-            vcount=$(jq '.manifests | length' <<<"$vraw")
-            if [ "$vcount" != "2" ]; then
-              echo "::error::$version_ref exists but is not a two-platform index (manifests: $vcount)"
-              exit 1
-            fi
-            v_amd64=$(jq -r '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64")][0].digest // empty' <<<"$vraw")
-            v_arm64=$(jq -r '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="arm64")][0].digest // empty' <<<"$vraw")
-            if [ "$v_amd64" != "$amd64" ] || [ "$v_arm64" != "$arm64" ]; then
-              echo "::error::$version_ref already exists with different content; refusing to overwrite an immutable version tag"
-              echo "  existing linux/amd64: $v_amd64"
-              echo "  existing linux/arm64: $v_arm64"
-              echo "  expected linux/amd64: $amd64"
-              echo "  expected linux/arm64: $arm64"
-              exit 1
-            fi
-            version_state="identical"
-          elif [ "$status" -eq 2 ]; then
-            echo "::error::could not determine whether $version_ref exists (registry error, not a 404)"
-            exit 1
-          fi
-          echo "$version_ref state: $version_state"
-
-          {
-            echo "repo_lc=$repo_lc"
-            echo "amd64=$amd64"
-            echo "arm64=$arm64"
-            echo "version_state=$version_state"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Compute alias eligibility
         id: aliases
@@ -333,133 +218,6 @@ jobs:
             echo "latest=$write_latest"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Create release tags
-        id: create
-        env:
-          REPO_LC: ${{ steps.inspect.outputs.repo_lc }}
-          AMD64: ${{ steps.inspect.outputs.amd64 }}
-          ARM64: ${{ steps.inspect.outputs.arm64 }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          VERSION_STATE: ${{ steps.inspect.outputs.version_state }}
-          ALIASES: ${{ steps.aliases.outputs.list }}
-        run: |
-          set -euo pipefail
-
-          args=()
-          if [ "$VERSION_STATE" = "absent" ]; then
-            args+=("--tag" "$REPO_LC:$VERSION")
-          else
-            echo "::notice::$REPO_LC:$VERSION already exists with the expected content; leaving it untouched"
-          fi
-
-          read -r -a alias_list <<< "${ALIASES:-}"
-          for name in "${alias_list[@]:-}"; do
-            if [ -n "$name" ]; then
-              args+=("--tag" "$REPO_LC:$name")
-            fi
-          done
-
-          if [ "${#args[@]}" -eq 0 ]; then
-            echo "::notice::nothing to write: exact tag already correct and no alias is eligible"
-            echo "wrote=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          echo "creating index with: ${args[*]}"
-          docker buildx imagetools create "${args[@]}" "$REPO_LC@$AMD64" "$REPO_LC@$ARM64"
-          echo "wrote=true" >> "$GITHUB_OUTPUT"
-
-      - name: Verify release tags
-        id: verify
-        env:
-          REPO_LC: ${{ steps.inspect.outputs.repo_lc }}
-          AMD64: ${{ steps.inspect.outputs.amd64 }}
-          ARM64: ${{ steps.inspect.outputs.arm64 }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          VERSION_STATE: ${{ steps.inspect.outputs.version_state }}
-          ALIASES: ${{ steps.aliases.outputs.list }}
-          WROTE: ${{ steps.create.outputs.wrote }}
-        run: |
-          set -euo pipefail
-
-          fetch_raw() {
-            local ref=$1 out
-            for _ in 1 2 3; do
-              if out=$(docker buildx imagetools inspect --raw "$ref" 2>/dev/null); then
-                printf '%s' "$out"
-                return 0
-              fi
-              sleep 5
-            done
-            return 1
-          }
-
-          tags=("$VERSION")
-          read -r -a alias_list <<< "${ALIASES:-}"
-          for name in "${alias_list[@]:-}"; do
-            if [ -n "$name" ]; then tags+=("$name"); fi
-          done
-
-          tag_names=()
-          tag_digests=()
-          for name in "${tags[@]}"; do
-            ref="$REPO_LC:$name"
-            if ! raw=$(fetch_raw "$ref"); then
-              echo "::error::$ref is not readable after creation"
-              exit 1
-            fi
-
-            count=$(jq '.manifests | length' <<<"$raw")
-            if [ "$count" != "2" ]; then
-              echo "::error::$ref has $count manifests, expected 2"
-              exit 1
-            fi
-
-            got_amd64=$(jq -r '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64")][0].digest // empty' <<<"$raw")
-            got_arm64=$(jq -r '[.manifests[] | select(.platform.os=="linux" and .platform.architecture=="arm64")][0].digest // empty' <<<"$raw")
-            if [ "$got_amd64" != "$AMD64" ] || [ "$got_arm64" != "$ARM64" ]; then
-              echo "::error::$ref does not map the expected manifests to the expected platforms"
-              echo "  linux/amd64: got '$got_amd64', expected '$AMD64'"
-              echo "  linux/arm64: got '$got_arm64', expected '$ARM64'"
-              exit 1
-            fi
-
-            digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
-            tag_names+=("$name")
-            tag_digests+=("$digest")
-            echo "$ref -> $digest"
-          done
-
-          index_digest=""
-          for i in "${!tag_names[@]}"; do
-            if [ "${tag_names[$i]}" = "$VERSION" ]; then index_digest="${tag_digests[$i]}"; fi
-          done
-
-          # Tags written by a single create call must share one index digest.
-          # A pre-existing exact tag is excluded: it was not rewritten, and its
-          # wrapper digest may differ while its children are identical.
-          if [ "$WROTE" = "true" ] && [ "${#tag_names[@]}" -gt 1 ]; then
-            reference=""
-            for i in "${!tag_names[@]}"; do
-              if [ "${tag_names[$i]}" = "$VERSION" ] && [ "$VERSION_STATE" = "identical" ]; then
-                continue
-              fi
-              if [ -z "$reference" ]; then
-                reference="${tag_digests[$i]}"
-                continue
-              fi
-              if [ "${tag_digests[$i]}" != "$reference" ]; then
-                echo "::error::tags written in this run do not share one index digest"
-                echo "  $VERSION: $reference"
-                echo "  ${tag_names[$i]}: ${tag_digests[$i]}"
-                exit 1
-              fi
-            done
-          fi
-
-          echo "index digest: $index_digest"
-          echo "index_digest=$index_digest" >> "$GITHUB_OUTPUT"
-
       - name: Download CLI binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -497,74 +255,195 @@ jobs:
           echo "SHA256SUMS:"
           cat SHA256SUMS
 
-      - name: Create GitHub Release
+      - name: Validate assets and promote the original index
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ALIASES: ${{ steps.aliases.outputs.list }}
+          LATEST: ${{ steps.aliases.outputs.latest }}
           ASSETS: ${{ runner.temp }}/release-assets
         run: |
-          set -euo pipefail
-          shopt -s nullglob
+          python3 -I - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+          from pathlib import Path
 
-          files=("$ASSETS"/cert-probe-*-linux-*.tar.gz "$ASSETS"/SHA256SUMS)
-          if [ "${#files[@]}" -ne 3 ] || [ ! -f "$ASSETS/SHA256SUMS" ]; then
-            echo "::error::expected 2 archives and SHA256SUMS, found ${#files[@]} entries"
-            ls -l "$ASSETS"
-            exit 1
-          fi
+          repo = os.environ["GITHUB_REPOSITORY"]
+          image = f"ghcr.io/{repo.lower()}"
+          commit = os.environ["COMMIT"]
+          version = os.environ["VERSION"]
+          tag = f"v{version}"
+          aliases = os.environ["ALIASES"].split()
+          latest = os.environ["LATEST"]
+          if latest not in ("true", "false") or (latest == "true") != ("latest" in aliases):
+              raise SystemExit("Invalid or inconsistent latest alias decision")
+          assets = Path(os.environ["ASSETS"])
+          imagetools = ["docker", "buildx", "imagetools"]
+          release = ["gh", "release"]
+          if not re.fullmatch("[0-9a-f]{40}", commit) or commit != os.environ["GITHUB_SHA"]:
+              raise SystemExit("Invalid release commit")
 
-          status=0
-          out=$(gh release view "$TAG" --repo "$REPO" --json tagName 2>&1) || status=$?
-          if [ "$status" -eq 0 ]; then
-            # An asset upload can fail after the Release exists. Exiting here would
-            # leave that release permanently incomplete, so a rerun repairs it.
-            echo "::notice::release $TAG already exists; uploading assets with --clobber"
-            gh release upload "$TAG" --repo "$REPO" --clobber "${files[@]}"
-            exit 0
-          fi
-          if ! grep -qiE 'HTTP 404|not found' <<<"$out"; then
-            echo "::error::could not determine whether release $TAG exists (not a 404)"
-            printf '%s\n' "$out"
-            exit 1
-          fi
+          def digest(data):
+              return "sha256:" + hashlib.sha256(data).hexdigest()
 
-          gh release create "$TAG" \
-            --repo "$REPO" \
-            --verify-tag \
-            --title "$TAG" \
-            --generate-notes \
-            "${files[@]}"
+          def pages(path):
+              raw = subprocess.check_output([
+                  "gh", "api", "--paginate", "--jq", ".[] | @json", f"repos/{repo}/{path}?per_page=100"
+              ])
+              return [json.loads(line) for line in raw.splitlines()]
 
-      - name: Write job summary
-        if: always()
-        env:
-          TAG: ${{ github.ref_name }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          COMMIT: ${{ steps.meta.outputs.commit }}
-          SHORT: ${{ steps.meta.outputs.short_sha }}
-          REPO_LC: ${{ steps.inspect.outputs.repo_lc }}
-          AMD64: ${{ steps.inspect.outputs.amd64 }}
-          ARM64: ${{ steps.inspect.outputs.arm64 }}
-          VERSION_STATE: ${{ steps.inspect.outputs.version_state }}
-          ALIASES: ${{ steps.aliases.outputs.list }}
-          WROTE: ${{ steps.create.outputs.wrote }}
-          INDEX_DIGEST: ${{ steps.verify.outputs.index_digest }}
-        run: |
-          {
-            echo "## Release ${TAG}"
-            echo
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| Tag | \`${TAG}\` |"
-            echo "| Version | \`${VERSION:-unknown}\` |"
-            echo "| Commit | \`${COMMIT:-unknown}\` |"
-            echo "| Source index | \`${REPO_LC:-?}:sha-${SHORT:-?}\` |"
-            echo "| Exact tag state | ${VERSION_STATE:-unknown} |"
-            echo "| Aliases written | ${ALIASES:-none} |"
-            echo "| Index written this run | ${WROTE:-false} |"
-            echo "| Index digest | \`${INDEX_DIGEST:-n/a}\` |"
-            echo "| amd64 manifest | \`${AMD64:-n/a}\` |"
-            echo "| arm64 manifest | \`${ARM64:-n/a}\` |"
-            echo "| CLI assets | \`cert-probe-${VERSION:-?}-linux-amd64.tar.gz\`, \`cert-probe-${VERSION:-?}-linux-arm64.tar.gz\`, \`SHA256SUMS\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          # Include drafts left by interrupted uploads. A failed API call is never absence.
+          def find_release():
+              matches = [r for r in pages("releases") if r["tag_name"] == tag]
+              if len(matches) > 1 or (matches and matches[0]["prerelease"]):
+                  raise SystemExit("Ambiguous or prerelease tag; review before proceeding")
+              return matches[0] if matches else None
+
+          names = [f"cert-probe-{version}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")]
+          expected = {}
+          for name in [*names, "SHA256SUMS"]:
+              path = assets / name
+              if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+                  raise SystemExit(f"Invalid local asset: {name}")
+              expected[name] = (path.stat().st_size, digest(path.read_bytes()))
+
+          def missing_assets(record):
+              missing = dict(expected)
+              for asset in pages(f"releases/{record['id']}/assets"):
+                  name = asset["name"]
+                  actual = (asset["size"], asset.get("digest"))
+                  if asset["state"] != "uploaded" and record["draft"]:
+                      if asset["state"] == "starter":
+                          raise SystemExit(f"Interrupted upload left a starter asset {name!r} on the unpublished "
+                                           "draft. Review and manually delete only that incomplete asset "
+                                           "from the draft before rerunning failed jobs.")
+                      raise SystemExit("Incomplete draft asset; review its state before retrying")
+                  if asset["state"] != "uploaded" or missing.pop(name, None) != actual:
+                      raise SystemExit("Unexpected, incomplete or conflicting asset; use a new version")
+              if missing and not record["draft"]:
+                  raise SystemExit("Published release is missing assets; use a new version")
+              return [str(assets / name) for name in missing]
+
+          existing = find_release()
+          missing = missing_assets(existing) if existing else []
+          # GITHUB_RUN_ATTEMPT counts workflow attempts, not attempts of this job.
+          # Review the unpublished draft before any rerun that might reach this job.
+          if existing and existing["draft"] and int(os.environ["GITHUB_RUN_ATTEMPT"]) <= 1:
+              raise SystemExit("Review the unpublished draft before rerunning failed jobs")
+
+          def inspect(ref, *, optional=False, attempts=1):
+              for attempt in range(attempts):
+                  result = subprocess.run([*imagetools, "inspect", "--raw", ref], capture_output=True)
+                  if result.returncode == 0:
+                      return result.stdout
+                  error = result.stderr.decode().strip()
+                  if not (error.endswith(f"{ref}: not found") or "MANIFEST_UNKNOWN" in error):
+                      raise SystemExit(error or f"Cannot inspect {ref}")
+                  if optional:
+                      return None
+                  if attempt + 1 < attempts:
+                      time.sleep(5)
+              raise SystemExit(f"Missing manifest: {ref}")
+
+          # Hash unmodified registry bytes, never JSON serialization or shell output.
+          source = f"{image}:sha-{commit}"
+          raw = inspect(source, attempts=3)
+          index_digest = digest(raw)
+          pinned = f"{image}@{index_digest}"
+          if inspect(pinned) != raw:
+              raise SystemExit("Source index does not resolve by digest")
+          index = json.loads(raw)
+          index_types = {"application/vnd.docker.distribution.manifest.list.v2+json",
+                         "application/vnd.oci.image.index.v1+json"}
+          manifest_types = {"application/vnd.docker.distribution.manifest.v2+json",
+                            "application/vnd.oci.image.manifest.v1+json"}
+          entries = index.get("manifests", [])
+          if (index.get("schemaVersion") != 2 or index.get("mediaType") not in index_types
+                  or "artifactType" in index or "subject" in index or len(entries) != 2):
+              raise SystemExit("Expected a two-platform Docker manifest list or OCI index")
+
+          config_types = {"application/vnd.docker.container.image.v1+json",
+                          "application/vnd.oci.image.config.v1+json"}
+          children = {}
+          for entry in entries:
+              platform = entry["platform"]
+              arch, child = platform["architecture"], entry["digest"]
+              if (platform["os"] != "linux" or arch not in ("amd64", "arm64") or arch in children
+                      or child in children.values() or not re.fullmatch("sha256:[0-9a-f]{64}", child)
+                      or entry["mediaType"] not in manifest_types):
+                  raise SystemExit("Invalid platform or child descriptor")
+              data = inspect(f"{image}@{child}")
+              manifest = json.loads(data)
+              if (digest(data) != child or len(data) != entry["size"] or manifest.get("schemaVersion") != 2
+                      or manifest.get("mediaType") != entry["mediaType"] or "artifactType" in manifest
+                      or manifest["config"]["mediaType"] not in config_types
+                      or not isinstance(manifest.get("layers"), list)):
+                  raise SystemExit(f"Invalid {arch} image manifest")
+              children[arch] = child
+
+          # A single index source is a Buildx carbon copy. Verify the version before moving aliases.
+          print(f"Promoting {source} -> {pinned}", flush=True)
+          for name in [version, *aliases]:
+              target = f"{image}:{name}"
+              current = inspect(target, optional=True)
+              if current != raw:
+                  if name == version and current is not None:
+                      raise SystemExit(f"Conflicting immutable version: {target}; use a new version")
+                  subprocess.run([*imagetools, "create", "--tag", target, pinned], check=True)
+              if inspect(target, attempts=3) != raw:
+                  raise SystemExit(f"Index digest mismatch after promotion: {target}")
+              print(f"{target} -> {index_digest}")
+
+          def update_draft(operation, *args):
+              # Retry only GitHub CLI's transient tag lookup failure. Never replay a failed transfer.
+              for attempt in range(6):
+                  current = find_release()
+                  if current and (current["id"] != existing["id"] or not current["draft"]):
+                      raise SystemExit("Draft changed or already published; review before proceeding")
+                  if current:
+                      result = subprocess.run([*release, operation, tag, "--repo", repo, *args],
+                                              stderr=subprocess.PIPE, text=True)
+                      if result.returncode == 0:
+                          return
+                      if result.stderr.strip().lower() != "release not found":
+                          raise SystemExit(result.stderr.strip() or f"Release {operation} failed")
+                  if attempt < 5:
+                      time.sleep(2)
+              raise SystemExit(f"Draft not found for {operation} after six attempts")
+
+          if not existing:
+              subprocess.run([*release, "create", tag, "--repo", repo, "--verify-tag",
+                              "--title", tag, "--generate-notes", "--draft"], check=True)
+              for attempt in range(6):
+                  existing = find_release()
+                  if existing or attempt == 5:
+                      break
+                  time.sleep(2)
+              if not existing or not existing["draft"]:
+                  raise SystemExit("Could not confirm newly created draft")
+              missing = missing_assets(existing)
+          else:
+              # Repeat the preflight after registry operations to catch concurrent changes.
+              if missing_assets(existing) != missing:
+                  raise SystemExit("Release assets changed during promotion; review before retrying")
+          if missing:
+              print("Uploading missing assets:", *missing, flush=True)
+              update_draft("upload", *missing)
+          if missing_assets(existing):
+              raise SystemExit("Incomplete release; review before rerunning failed jobs")
+          if existing["draft"]:
+              update_draft("edit", "--draft=false", f"--latest={latest}")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"## Release {tag}\n\nCommit: `{commit}`\n\nIndex: `{pinned}`\n", file=summary)
+              print("Verified tags:", version, *aliases, file=summary)
+              for arch, child in children.items():
+                  print(f"\n- {arch}: `{child}`", file=summary)
+              for name, (_, checksum) in expected.items():
+                  print(f"- {name}: `{checksum}`", file=summary)
+          PY

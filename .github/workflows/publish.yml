@@ -1,7 +1,7 @@
 # Publishing entry point: default-branch pushes and manual dispatches.
 #
-# queue: max allows up to 100 pending runs per group, processed FIFO, so
-# commits publish in push order and `latest` cannot move backwards. It cannot
+# queue: max allows up to 100 pending runs per group, queued by
+# arrival at the concurrency group. It cannot
 # be combined with cancel-in-progress: true (workflow validation error), which
 # is why pull requests use a separate entry workflow.
 #
@@ -10,9 +10,9 @@
 #
 # NOTE: `on.push.branches` cannot use expressions or variables, so the branch
 # below is a literal. Renaming the default branch means editing this list. Tag
-# selection in the reusable workflow is dynamic, via
+# selection in the index job is dynamic, via
 # github.event.repository.default_branch; if the two ever disagree, the run
-# publishes the sha-<short> tag only and never touches main or latest.
+# publishes the sha-<full-commit> tag only and never touches main or latest.
 
 name: Publish
 
@@ -149,9 +149,12 @@ jobs:
         run: |
           set -euo pipefail
           repo_lc=$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')
-          short_sha=${SHA:0:7}
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::invalid source commit"
+            exit 1
+          fi
 
-          args=("--tag" "$repo_lc:sha-$short_sha")
+          args=("--tag" "$repo_lc:sha-$SHA")
           mutable=false
           if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
             args+=("--tag" "$repo_lc:main")
@@ -162,7 +165,7 @@ jobs:
           docker buildx imagetools create "${args[@]}" "$repo_lc@$AMD64" "$repo_lc@$ARM64"
 
           {
-            echo "index_tag=$repo_lc:sha-$short_sha"
+            echo "index_tag=$repo_lc:sha-$SHA"
             echo "repo=$repo_lc"
             echo "mutable=$mutable"
           } >> "$GITHUB_OUTPUT"
@@ -177,42 +180,31 @@ jobs:
         run: |
           set -euo pipefail
 
-          raw=""
-          for attempt in $(seq 1 6); do
-            if raw=$(docker buildx imagetools inspect --raw "$INDEX_TAG" 2>/dev/null) && [ -n "$raw" ]; then
+          # Resolve the lookup tag once. Validate the exact bytes at that digest.
+          index_digest=""
+          for attempt in {1..6}; do
+            if index_digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$INDEX_TAG"); then
               break
             fi
-            echo "attempt $attempt/6: $INDEX_TAG not readable yet"
+            index_digest=""
             sleep 5
           done
-          if [ -z "$raw" ]; then
-            echo "::error::$INDEX_TAG was not readable after 6 attempts (~30s)"
+          if [[ ! "$index_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::cannot resolve $INDEX_TAG"
             exit 1
           fi
-
-          count=$(jq '.manifests | length' <<<"$raw")
-          if [ "$count" != "2" ]; then
-            echo "::error::index contains $count manifests, expected exactly 2"
-            jq '.manifests' <<<"$raw"
-            exit 1
-          fi
-
-          platforms=$(jq -r '.manifests[].platform | "\(.os)/\(.architecture)"' <<<"$raw" | sort | tr '\n' ' ')
-          if [ "$platforms" != "linux/amd64 linux/arm64 " ]; then
-            echo "::error::unexpected platforms: $platforms"
-            exit 1
-          fi
-
-          children=$(jq -r '.manifests[].digest' <<<"$raw" | sort | tr '\n' ' ')
-          expected=$(printf '%s\n%s\n' "$AMD64" "$ARM64" | sort | tr '\n' ' ')
-          if [ "$children" != "$expected" ]; then
-            echo "::error::index children do not match the tested manifests"
-            echo "  index: $children"
-            echo "  build: $expected"
-            exit 1
-          fi
-
-          index_digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$INDEX_TAG")
+          raw="$RUNNER_TEMP/published-index.json"
+          docker buildx imagetools inspect --raw "$REPO@$index_digest" > "$raw"
+          echo "${index_digest#sha256:}  $raw" | sha256sum -c -
+          jq -e --arg amd64 "$AMD64" --arg arm64 "$ARM64" '
+            .schemaVersion == 2 and
+            (.mediaType == "application/vnd.docker.distribution.manifest.list.v2+json" or
+             .mediaType == "application/vnd.oci.image.index.v1+json") and
+            (.manifests | length == 2 and
+              all(.[]; .platform.os == "linux") and
+              (map({key: .platform.architecture, value: .digest}) | from_entries)
+                == {amd64: $amd64, arm64: $arm64})
+          ' "$raw" || { echo "::error::index does not map each platform to its tested digest"; exit 1; }
           echo "index digest: $index_digest"
 
           if [ "$MUTABLE" = "true" ]; then
