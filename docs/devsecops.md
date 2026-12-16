@@ -63,7 +63,7 @@ CI runs `uv sync --locked` before the same Ruff formatting and lint checks,
 mypy and pytest as `make check`. We omit `pytest-cov` because no coverage
 report or threshold is required. Dependabot monitors advisories and proposes
 updates. The read-only `Pipeline / Dependency vulnerability scan` checks each
-PR and publication lockfile alongside quality. Both jobs must pass before
+PR and publication lockfile alongside quality. Both jobs and IaC must pass before
 either architecture builds or pushes. Branch protection for the scan waits
 until 3F. Until then the owner checks its result before merging.
 
@@ -103,7 +103,7 @@ packages, database download errors and scanner failures also block builds.
 This scan cannot establish reachability or cover OS packages and final
 artifacts. When upgrading, verify the official release and multi-platform
 index digest with `docker buildx imagetools inspect aquasec/trivy:<version>`,
-update both pins together and retest discovery and failure cases.
+update the workflow and local pins together and retest discovery and failure cases.
 
 For an unfixed transitive or development finding, first try upgrading or
 removing the dependency. If unavoidable, the owner must review a separate PR
@@ -163,9 +163,89 @@ before retrying. If exposure is suspected, take the following steps.
    and affected contributors. Force pushes are restricted and cannot erase
    copies in forks or clones.
 
+## Infrastructure-as-code scanning
+
+`Pipeline / IaC security scan` gates both architecture builds on PRs and
+publication. Review the job before merging until branch enforcement in 3F.
+Trivy checks the production `Dockerfile`. Scan `compose.yaml` and the
+security-sensitive `compose.trusted-proxy.yaml` command overlay separately.
+The latter is currently used for integration tests, not enabled by default.
+Exclude `compose.test.yaml`, `compose.proxy-test.yaml` and
+`tests/fixture/Dockerfile` because they provide disposable TLS fixtures,
+proxy peers and isolated test networking.
+
+Trivy 0.77.0 has no native Docker Compose scanner. Its YAML scanner runs
+the repository's CP001 Rego policy on each file. It requires a cert-probe
+service and flags explicit privileged mode, writable root filesystems,
+added capabilities, device mappings, host network/PID/IPC modes, Docker
+socket mounts, explicit root users and explicit `:latest` image tags.
+Omitted settings may be inherited. This does not validate the merged
+Compose model, interpolation, proxy trust addresses or runtime state.
+
+Run from the repository root with Bash, Python 3 and Docker. Only the three
+targets are mounted. The policy enters through stdin. The JSON report
+retains passing checks so missing coverage fails even on a clean scan.
+
+```bash
+(
+RUNNER_TEMP=$(mktemp -d) || exit 1
+echo "Report directory: $RUNNER_TEMP"
+set -eu
+image=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+policy=.github/trivy/compose.rego
+for file in Dockerfile compose.yaml compose.trusted-proxy.yaml "$policy"; do
+  if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -r "$file" ] || [ ! -s "$file" ]; then
+    echo "Expected readable non-empty regular file: $file" >&2
+    exit 1
+  fi
+done
+report="$RUNNER_TEMP/trivy-iac.json"
+docker run --rm -i --entrypoint sh \
+  -v "$PWD/Dockerfile:/iac/Dockerfile:ro" \
+  -v "$PWD/compose.yaml:/iac/compose.yaml:ro" \
+  -v "$PWD/compose.trusted-proxy.yaml:/iac/compose.trusted-proxy.yaml:ro" \
+  "$image" -ec '
+    cat > /tmp/compose.rego
+    exec trivy config --quiet --config="" --ignorefile="" --format json \
+      --misconfig-scanners dockerfile,yaml --include-non-failures \
+      --config-check /tmp/compose.rego --check-namespaces certprobe /iac
+  ' < "$policy" > "$report"
+python3 - "$report" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as report:
+    results = json.load(report).get("Results") or []
+expected = {"Dockerfile": "dockerfile", "compose.yaml": "yaml", "compose.trusted-proxy.yaml": "yaml"}
+blocked = False
+for result in results:
+    path = result["Target"]
+    checks = result.get("Misconfigurations") or []
+    evaluated = [c for c in checks if c["Status"] in ("PASS", "FAIL")]
+    if expected.pop(path, None) != result["Type"] or not evaluated:
+        sys.exit(f"Unexpected or unevaluated target: {path}")
+    if result["Type"] == "yaml" and not any(c["ID"] == "CP001" for c in evaluated):
+        sys.exit(f"Compose policy did not run on {path}")
+    print(f"{path}: evaluated {len(evaluated)}")
+    for check in evaluated:
+        if check["Status"] == "FAIL":
+            print(path, check["Severity"], check["ID"], check["Message"])
+            blocked |= check["Severity"] in ("HIGH", "CRITICAL")
+if expected:
+    sys.exit(f"Missing scan targets: {sorted(expected)}")
+sys.exit(int(blocked))
+PY
+)
+```
+
+HIGH and CRITICAL findings block builds. Review lower severities in the
+job log. No findings are suppressed. LOW DS-0026 remains visible because
+the image has no built-in health check. Compose probes `/health` already.
+Standalone deployments must configure their own probe.
+
 ## Planned controls
 
-- **Phase 3.** Add Trivy infrastructure scans. In 3F review permissions and pins,
+- **Phase 3.** In 3F review permissions and pins,
   then require new checks only after verifying stable names on PRs.
 - **Phase 4.** Decide where evidence lives and how to trust it. Protect
   artifact identity, test final images and CLI archives on both architectures,

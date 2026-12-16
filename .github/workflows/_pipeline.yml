@@ -48,6 +48,66 @@ jobs:
             --severity HIGH,CRITICAL --exit-code 1 /report.json
           echo "uv.lock: no HIGH or CRITICAL vulnerabilities found"
 
+  iac-scan:
+    name: IaC security scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan Dockerfile and Compose definitions
+        run: |
+          set -eu
+          image=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          policy=.github/trivy/compose.rego
+          for file in Dockerfile compose.yaml compose.trusted-proxy.yaml "$policy"; do
+            if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -r "$file" ] || [ ! -s "$file" ]; then
+              echo "Expected readable non-empty regular file: $file" >&2
+              exit 1
+            fi
+          done
+          report="$RUNNER_TEMP/trivy-iac.json"
+          docker run --rm -i --entrypoint sh \
+            -v "$PWD/Dockerfile:/iac/Dockerfile:ro" \
+            -v "$PWD/compose.yaml:/iac/compose.yaml:ro" \
+            -v "$PWD/compose.trusted-proxy.yaml:/iac/compose.trusted-proxy.yaml:ro" \
+            "$image" -ec '
+              cat > /tmp/compose.rego
+              exec trivy config --quiet --config="" --ignorefile="" --format json \
+                --misconfig-scanners dockerfile,yaml --include-non-failures \
+                --config-check /tmp/compose.rego --check-namespaces certprobe /iac
+            ' < "$policy" > "$report"
+          python3 - "$report" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1]) as report:
+              results = json.load(report).get("Results") or []
+          expected = {"Dockerfile": "dockerfile", "compose.yaml": "yaml", "compose.trusted-proxy.yaml": "yaml"}
+          blocked = False
+          for result in results:
+              path = result["Target"]
+              checks = result.get("Misconfigurations") or []
+              evaluated = [c for c in checks if c["Status"] in ("PASS", "FAIL")]
+              if expected.pop(path, None) != result["Type"] or not evaluated:
+                  sys.exit(f"Unexpected or unevaluated target: {path}")
+              if result["Type"] == "yaml" and not any(c["ID"] == "CP001" for c in evaluated):
+                  sys.exit(f"Compose policy did not run on {path}")
+              print(f"{path}: evaluated {len(evaluated)}")
+              for check in evaluated:
+                  if check["Status"] == "FAIL":
+                      print(path, check["Severity"], check["ID"], check["Message"])
+                      blocked |= check["Severity"] in ("HIGH", "CRITICAL")
+          if expected:
+              sys.exit(f"Missing scan targets: {sorted(expected)}")
+          sys.exit(int(blocked))
+          PY
+
   quality:
     name: Lint, types, tests
     runs-on: ubuntu-24.04
@@ -155,7 +215,7 @@ jobs:
   build:
     name: Build and smoke test (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: [quality, dependency-scan]
+    needs: [quality, dependency-scan, iac-scan]
     timeout-minutes: 25
     # No permissions block here on purpose: this job inherits the caller's
     # GITHUB_TOKEN. PR callers grant contents: read only; the publishing caller
