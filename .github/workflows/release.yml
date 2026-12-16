@@ -55,41 +55,50 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.6"
-          python-version: "3.12"
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-
-      # Versions come from uv.lock, so the binaries carry exactly the libraries
-      # the test suite validated.
-      - name: Export locked runtime requirements
-        run: |
-          uv export --frozen --no-dev --no-emit-project --no-hashes \
-            --format requirements-txt -o "$RUNNER_TEMP/requirements-build.txt"
-
-      - name: Build the probe binary
+      - name: Build from isolated CLI inputs
+        id: package
         env:
           IMAGE: ${{ matrix.image }}
           ARCH: ${{ matrix.arch }}
-          REQUIREMENTS_FILE: /tmp/requirements-build.txt
         run: |
-          docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            -v "$PWD:/src" \
-            -v "$RUNNER_TEMP/requirements-build.txt:/tmp/requirements-build.txt:ro" \
-            -e REQUIREMENTS_FILE \
-            -w /src \
-            "$IMAGE" \
-            bash packaging/build-cli.sh "$ARCH"
+          set -euo pipefail
+          src=$(mktemp -d)
+          out=$(mktemp -d)
+          for dir in app cli packaging; do
+            test -d "$dir" && test ! -L "$dir" || exit 1
+          done
+          for file in pyproject.toml uv.lock .python-version LICENSE \
+              packaging/{build-cli.sh,probe.spec} cli/{__init__,__main__,main}.py \
+              app/{__init__,checker,config,netguard,render,schemas,version}.py; do
+            if [[ ! -f "$file" || -L "$file" ]]; then
+              echo "::error::missing or unsafe packaging input: $file"
+              exit 1
+            fi
+            install -D -m 0644 "$file" "$src/$file"
+          done
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$src:/src:ro" -v "$out:/out" -e DIST_DIR=/out -w /src \
+            "$IMAGE" bash packaging/build-cli.sh "$ARCH"
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+
+      - name: Qualify final native CLI archive offline
+        id: qualify
+        env:
+          OUT: ${{ steps.package.outputs.out }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          archive="$OUT/cert-probe-$version-linux-$ARCH.tar.gz"
+          python3 -I packaging/qualify-cli.py "$archive"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
       - name: Upload CLI artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-${{ matrix.arch }}
-          path: dist/cert-probe-*-linux-${{ matrix.arch }}.tar.gz
+          path: ${{ steps.qualify.outputs.archive }}
           if-no-files-found: error
           retention-days: 1
 
