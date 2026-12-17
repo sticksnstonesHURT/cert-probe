@@ -5,8 +5,8 @@ scope by decision. This document describes the running service, not intentions.
 
 **Contract v1 applies to `main`.** The published [v0.3.1 release](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.3.1)
 predates this contract. It serves `POST /check` and `GET /health` without the v1 route,
-readiness probe or inspection limits. Both revisions report application version
-`0.3.1`. Identify the deployed build by revision or inspect `/openapi.json` for
+readiness probe or inspection limits. The checkpoint source reports application version
+`0.4.0`. Identify the deployed build by revision or inspect `/openapi.json` for
 `/v1/check`. See [Migrating from v0.3.1](#migrating-from-v031).
 
 Related: `docs/cli.md` (CLI contract), `docs/ci-cd.md` (pipelines), README (operations).

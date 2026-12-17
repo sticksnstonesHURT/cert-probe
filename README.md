@@ -6,8 +6,8 @@ It is available two ways: an HTTP API (Docker) and a standalone Linux binary cal
 
 Python 3.12 · Latest published release [v0.3.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.3.1)
 
-**The API examples below target a build from `main`.** Both builds report `0.3.1`,
-so check the image tag or source revision before choosing an endpoint.
+**The API examples below target a build from `main`.** This source tree reports `0.4.0`.
+The unsigned checkpoint is in preparation. Use the published release below for downloads.
 
 | Build | Inspection routes | Availability |
 |---|---|---|

@@ -1,14 +1,10 @@
 # Cert Probe DevSecOps guide
 
-For each Phase 3, 4 or 6 change, update this guide when trust boundaries,
-architecture, failure handling, exceptions or verification procedures change.
-Keep consumer commands current. Record settings as active only after readback.
-
 ## Governance baseline
 
-Workflow audit for `sticksnstonesHURT/cert-probe` on 2026-12-16 at
-`9968878bd2cbe628ff9190f6c21d0ae39ff75436` on `main`.
-GitHub API readback confirmed the current protection and Actions settings.
+GitHub API readback for `sticksnstonesHURT/cert-probe` on 2026-12-17.
+The workflow descriptions cover the v0.4.0 checkpoint source. Publication
+requires a separate release run.
 
 | Control | Verified state |
 | --- | --- |
@@ -24,7 +20,6 @@ GitHub API readback confirmed the current protection and Actions settings.
 
 ## Checks and trust boundaries
 
-All eight checks below passed on [PR #27](https://github.com/sticksnstonesHURT/cert-probe/pull/27/checks).
 Branch protection requires all eight from GitHub Actions (app ID `15368`).
 
 | Exact check name | Main branch protection |
@@ -39,15 +34,14 @@ Branch protection requires all eight from GitHub Actions (app ID `15368`).
 | `Analyze (actions)` | Required |
 
 - **Pull requests.** `pr.yml` calls `_pipeline.yml` with read-only access
-  and `publish: false`. Scans, quality and integration explicitly request
-  only contents read access. The build inherits the caller's permissions.
+  and `publish: false`. Scans, quality, both builds and integration
+  explicitly request only contents read access.
   CodeQL separately requests contents read and security events write for
   uploads. No workflow uses `pull_request_target` or persists checkout credentials.
 - **Publication.** `publish.yml` grants package write access for GHCR.
   Main pushes update the image's `main` tag. Manual dispatch can publish
   SHA-tagged images, so select a trusted ref. It does not move `main`.
   The index job consumes digests from its own successful pipeline.
-  The [baseline publication](https://github.com/sticksnstonesHURT/cert-probe/actions/runs/49786374553) succeeded.
 - **Releases.** A `v*` tag triggers `release.yml`. The owner verifies the
   target commit and successful publication before tagging. Native Linux CLI
   builds use contents read access. Only the release job can write both
@@ -65,26 +59,75 @@ Keep `queue: max` for publication and release serialization. GitHub queues
 by arrival at the concurrency group, so check for newer publications before
 retrying an older run. Only release promotion manages `latest`.
 
-## Consumer verification today
+## Release qualification and recovery
 
-In an empty directory, check both Linux archives before extraction.
-For a single architecture follow the [CLI installation guide](cli.md#installation).
+- Each native build smoke-tests its image, checks runtime hardening and
+  verifies the `org.opencontainers.image.licenses=Apache-2.0` label and
+  readable `/licenses/LICENSE` against the repository. Integration loads
+  the saved AMD64 image, checks the loaded and running image IDs against
+  the build output and runs TLS and proxy tests without rebuilding.
+- Publication waits for both native builds and integration. Separate push
+  jobs inherit package write access, load the saved images and verify
+  each ID before login. They push `sha-<40-hex>-amd64` and
+  `sha-<40-hex>-arm64` and check the registry digests. The publication
+  workflow assembles the `sha-<40-hex>` index. These tags use the full
+  source commit for lookup. SHA-256 digests identify the registry content.
+- On a version tag, native AMD64 and ARM64 jobs build from a read-only
+  allowlist in pinned manylinux containers with locked runtime dependencies.
+  Each job extracts the final archive outside the checkout and checks its
+  layout, launcher, byte-identical Apache-2.0 `probe/LICENSE`, version,
+  help, invalid input and a verified offline loopback TLS probe. Both
+  archives must qualify before release promotion.
+- The release job checks the tag commit and project version, validates
+  both distinct Linux child manifests and copies the original index by
+  digest. It checks every destination against the original bytes.
+  For v0.4.0 the exact GHCR tag is `0.4.0`. The `0.4` and `latest`
+  aliases move only if eligible under the stable version history.
+  GitHub's Latest designation follows the same latest decision.
+- The workflow verifies asset names, upload state, sizes and SHA-256
+  digests before publishing the draft. It never overwrites assets.
+  Review the draft and any already-promoted registry tags before rerunning
+  failed jobs. Only an unpublished draft on a subsequent workflow attempt
+  can resume missing uploads. The attempt counter applies to the entire
+  workflow. Manually remove only an interrupted `starter` asset from a
+  reviewed draft. Use a new version for conflicting uploaded bytes or an
+  incomplete published release. Registry and release writes are separate.
+
+## Consumer verification for v0.4.0
+
+**Unsigned checkpoint.** No artifact signatures, SBOMs or provenance
+attestations are supplied. The [accepted trust model](adr/0001-supply-chain-trust-model.md)
+describes the separate v0.5.0 design.
+
+After publication, run in an empty directory with authenticated GitHub CLI
+access. Require both archives to report `OK` before extraction.
 
 ```bash
-gh release download v0.3.1 --repo sticksnstonesHURT/cert-probe \
-  --pattern 'cert-probe-0.3.1-linux-*.tar.gz' --pattern SHA256SUMS
-sha256sum --check SHA256SUMS
+set -eu
+gh release download v0.4.0 --repo sticksnstonesHURT/cert-probe \
+  --pattern 'cert-probe-0.4.0-linux-*.tar.gz' --pattern SHA256SUMS
+sha256sum --check --strict SHA256SUMS
 ```
 
-Require both archives to report `OK`. Stop on failure. Checksums detect
-corruption but cannot authenticate a publisher if the manifest is replaced.
+Inspect the GHCR index and both Linux platforms. Compare the top-level
+digest with the release job summary before using the digest-qualified image.
+
+```bash
+image=ghcr.io/sticksnstoneshurt/cert-probe
+docker buildx imagetools inspect "$image:0.4.0"
+digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:0.4.0")
+docker buildx imagetools inspect "$image@$digest"
+```
+
+Stop on any mismatch. Checksums and digests detect changed bytes. They
+cannot authenticate the publisher if the reference evidence is replaced.
 
 ## Locked dependencies and quality
 
 CI runs `uv sync --locked` before the same Ruff formatting and lint checks,
 mypy and pytest as `make check`. We omit `pytest-cov` because no coverage
-report or threshold is required. Dependabot monitors advisories and proposes
-updates. The read-only `Pipeline / Dependency vulnerability scan` checks each
+report or threshold is required. Dependabot monitors advisories and opens
+update PRs. The read-only `Pipeline / Dependency vulnerability scan` checks each
 PR and publication lockfile alongside quality. Both jobs and IaC must pass before
 either architecture builds or pushes.
 
@@ -139,8 +182,8 @@ severity or suppress all unfixed findings.
 Ruff's full `S` rule family runs in `make check` and the blocking CI quality
 job. Only `tests/**/*.py` exempts `S101` for pytest assertions. Intentional
 test addresses, fixture binds and subprocess calls use line-specific
-`S104`, `S603` or `S607` exemptions with reasons. Production and tooling
-paths have no such exemptions.
+`S104`, `S603` or `S607` exemptions with reasons. The archive qualifier uses narrow `S603` exemptions for the
+extracted launcher and the fixed OpenSSL command.
 
 `codeql.yml` analyzes Python and GitHub Actions separately with
 `security-extended` and no build. It runs on PRs targeting `main`, pushes
@@ -163,7 +206,7 @@ and other alerts rated Error. Review lower-severity alerts manually.
 
 ## Secret detection
 
-On 2026-12-16, GitHub reported secret scanning and repository push protection
+On 2026-12-17, GitHub reported secret scanning and repository push protection
 enabled, with non-provider patterns and validity checks disabled. Scanning
 checks published history for supported patterns. Push protection can block
 a subset during push. These controls do not inspect local commits before push
@@ -268,17 +311,6 @@ HIGH and CRITICAL findings block builds. Review lower severities in the
 job log. No findings are suppressed. LOW DS-0026 remains visible because
 the image has no built-in health check. Compose probes `/health` already.
 Standalone deployments must configure their own probe.
-
-## Planned controls
-
-- **Phase 3 complete.** API readback confirmed all eight required checks
-  and the active CodeQL merge ruleset on `main`.
-- **Phase 4.** Decide where evidence lives and how to trust it. Protect
-  artifact identity, test final images and CLI archives on both architectures,
-  scan images and artifact SBOMs, and verify signatures and provenance before
-  promotion. Publish consumer verification steps with the evidence.
-- **Phase 6.** Define proxy and host boundaries, deploy verified images by
-  digest with least privilege, monitor health, smoke-test and rehearse rollback.
 
 ## Triage and exceptions
 
