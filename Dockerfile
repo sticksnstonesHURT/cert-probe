@@ -39,7 +39,8 @@ COPY pyproject.toml uv.lock .python-version ./
 #                        `probe` console script) is deliberately not installed.
 #                        In-container imports of app.* work via cwd=/app, and no
 #                        `probe` binary exists in the image.
-RUN uv sync --locked --no-dev --no-install-project
+# Only the base interpreter is available in the runtime stage.
+RUN uv sync --locked --no-dev --no-install-project --no-python-downloads --python-preference only-system
 
 COPY app ./app
 
@@ -75,6 +76,7 @@ EXPOSE 8000
 
 # Runtime process runs unprivileged. Files above remain root-owned.
 USER app
+RUN python -c "import os, sys, uvicorn, app.main; assert os.geteuid() != 0; assert sys.prefix == '/app/.venv', sys.prefix"
 
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
