@@ -9,27 +9,21 @@
 # to the linux/arm64/v8 child; on the Debian VM it resolves to linux/amd64.
 # Same Dockerfile, native build on each host, no --platform.
 #
-# Refresh procedure (only on a deliberate security bump):
-#   docker buildx imagetools inspect python:3.12-slim
-#   docker buildx imagetools inspect ghcr.io/astral-sh/uv:0.13.6
-#   update both ARGs, rebuild both arches, re-run 8.1 validation
-#
-# Current pins (verified 2026-10-29):
-#   python:3.12-slim                index -> amd64 + arm64 (both 3.12.16-slim-trixie)
-#   ghcr.io/astral-sh/uv:0.13.6     index -> amd64 + arm64
+# Literal references let Dependabot refresh the multi-arch digests.
+# Reuse the same Python base without inheriting the builder's tools.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python_base
+# The pinned slim image predates these Debian security fixes. Remove this
+# targeted upgrade when a refreshed Python base passes the image gate alone.
+RUN sed -i 's|^URIs: http://|URIs: https://|' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update --error-on=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --only-upgrade \
+      libc6 libc-bin libssl3t64 openssl openssl-provider-legacy libzstd1 login.defs passwd \
+ && rm -rf /var/lib/apt/lists/*
 
-ARG PYTHON_IMAGE=python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0
-
-# ---------- Stage: uv binaries source ----------
-# COPY --from=<image-ref> does not perform ARG substitution at parse time; the
-# reference is treated as a literal stage/context/image name. Using an
-# intermediary FROM stage keeps the digest centralised in the ARG above and
-# lets COPY --from reference a plain stage name instead.
-FROM ${UV_IMAGE} AS uv_source
+FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv_source
 
 # ---------- Stage 1: builder ----------
-FROM ${PYTHON_IMAGE} AS builder
+FROM python_base AS builder
 
 COPY --from=uv_source /uv /uvx /usr/local/bin/
 
@@ -50,7 +44,7 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY app ./app
 
 # ---------- Stage 2: runtime ----------
-FROM ${PYTHON_IMAGE} AS runtime
+FROM python_base AS runtime
 
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 

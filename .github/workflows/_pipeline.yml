@@ -300,11 +300,25 @@ jobs:
           test "$(docker inspect --format '{{index .HostConfig.SecurityOpt 0}}' "$cid")" = "no-new-privileges:true"
           echo "hardening assertions passed"
 
-      # PRs need only AMD64 for integration. Publication needs both native images.
+      # Scan the same archive used for integration and publication on each native runner.
       - name: Save smoke-tested image
-        if: inputs.publish || matrix.arch == 'amd64'
-        run: docker image save -o "$RUNNER_TEMP/image.tar" cert-probe:dev
+        env:
+          EXPECTED: ${{ steps.identity.outputs[matrix.arch] }}
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect -f '{{.Id}}' cert-probe:dev)" = "$EXPECTED"
+          docker image save -o "$RUNNER_TEMP/image.tar" cert-probe:dev
 
+      - name: Scan smoke-tested image
+        run: |
+          set -euo pipefail
+          image=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" "$image" image \
+            --input /image.tar --scanners vuln --no-progress --list-all-pkgs \
+            --config="" --ignorefile="" --format json > "$RUNNER_TEMP/image.json"
+          python3 -I .github/trivy/image_gate.py "$RUNNER_TEMP/image.json"
+
+      # PRs only consume the AMD64 artifact. Publication needs both.
       - name: Upload smoke-tested image
         if: inputs.publish || matrix.arch == 'amd64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

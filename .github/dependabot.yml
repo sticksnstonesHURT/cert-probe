@@ -22,3 +22,16 @@ updates:
       python-dependencies:
         patterns:
           - "*"
+
+  # Review native builds on both platforms before merging digest updates.
+  # Reassess inline Trivy and manylinux workflow pins after 4F.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
+    groups:
+      docker-images:
+        patterns:
+          - "*"
