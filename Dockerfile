@@ -20,7 +20,7 @@ RUN sed -i 's|^URIs: http://|URIs: https://|' /etc/apt/sources.list.d/debian.sou
       libc6 libc-bin libssl3t64 openssl openssl-provider-legacy libzstd1 login.defs passwd \
  && rm -rf /var/lib/apt/lists/*
 
-FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv_source
+FROM ghcr.io/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv_source
 
 # ---------- Stage 1: builder ----------
 FROM python_base AS builder
