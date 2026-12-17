@@ -136,11 +136,13 @@ jobs:
   release:
     name: Promote and publish release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     # The binaries gate the release: a failed CLI build blocks promotion rather
     # than publishing a release without its artifacts.
     needs: cli-binaries
     permissions:
+      id-token: write
+      attestations: write
       contents: write   # create the GitHub Release
       packages: write   # write release tags to GHCR
 
@@ -265,35 +267,40 @@ jobs:
           pattern: cli-*
           merge-multiple: true
 
-      # One archive per architecture, checksummed in a single pass so both appear
-      # in one SHA256SUMS. Relative names are used because `sha256sum --check`
-      # runs beside the archives.
-      - name: Generate SHA256SUMS
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-          ASSETS: ${{ runner.temp }}/release-assets
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          cd "$ASSETS"
+      - name: Download qualified CLI SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/release-assets
+          pattern: sbom-cli-*
+          merge-multiple: true
 
-          archives=(cert-probe-*-linux-*.tar.gz)
-          if [ "${#archives[@]}" -ne 2 ]; then
-            echo "::error::expected exactly 2 CLI archives, found ${#archives[@]}"
-            ls -l
-            exit 1
-          fi
-          for arch in amd64 arm64; do
-            if [ ! -f "cert-probe-${VERSION}-linux-${arch}.tar.gz" ]; then
-              echo "::error::missing archive cert-probe-${VERSION}-linux-${arch}.tar.gz"
-              ls -l
-              exit 1
-            fi
-          done
+      - id: amd64
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release-assets/cert-probe-${{ steps.meta.outputs.version }}-linux-amd64.tar.gz
+          create-storage-record: false
+          push-to-registry: false
 
-          sha256sum "${archives[@]}" >SHA256SUMS
-          echo "SHA256SUMS:"
-          cat SHA256SUMS
+      - id: amd64_sbom
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: ${{ runner.temp }}/release-assets/cert-probe-${{ steps.meta.outputs.version }}-linux-amd64.tar.gz
+          sbom-path: ${{ runner.temp }}/release-assets/cli-amd64.cdx.json
+          push-to-registry: false
+
+      - id: arm64
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release-assets/cert-probe-${{ steps.meta.outputs.version }}-linux-arm64.tar.gz
+          create-storage-record: false
+          push-to-registry: false
+
+      - id: arm64_sbom
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: ${{ runner.temp }}/release-assets/cert-probe-${{ steps.meta.outputs.version }}-linux-arm64.tar.gz
+          sbom-path: ${{ runner.temp }}/release-assets/cli-arm64.cdx.json
+          push-to-registry: false
 
       - name: Validate assets and promote the original index
         env:
@@ -303,12 +310,17 @@ jobs:
           ALIASES: ${{ steps.aliases.outputs.list }}
           LATEST: ${{ steps.aliases.outputs.latest }}
           ASSETS: ${{ runner.temp }}/release-assets
+          AMD64: ${{ steps.amd64.outputs.bundle-path }}
+          AMD64_SBOM: ${{ steps.amd64_sbom.outputs.bundle-path }}
+          ARM64: ${{ steps.arm64.outputs.bundle-path }}
+          ARM64_SBOM: ${{ steps.arm64_sbom.outputs.bundle-path }}
         run: |
           python3 -I - <<'PY'
           import hashlib
           import json
           import os
           import re
+          import runpy
           import subprocess
           import time
           from pathlib import Path
@@ -344,14 +356,6 @@ jobs:
                   raise SystemExit("Ambiguous or prerelease tag; review before proceeding")
               return matches[0] if matches else None
 
-          names = [f"cert-probe-{version}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")]
-          expected = {}
-          for name in [*names, "SHA256SUMS"]:
-              path = assets / name
-              if path.is_symlink() or not path.is_file() or not path.stat().st_size:
-                  raise SystemExit(f"Invalid local asset: {name}")
-              expected[name] = (path.stat().st_size, digest(path.read_bytes()))
-
           def missing_assets(record):
               missing = dict(expected)
               for asset in pages(f"releases/{record['id']}/assets"):
@@ -368,13 +372,6 @@ jobs:
               if missing and not record["draft"]:
                   raise SystemExit("Published release is missing assets; use a new version")
               return [str(assets / name) for name in missing]
-
-          existing = find_release()
-          missing = missing_assets(existing) if existing else []
-          # GITHUB_RUN_ATTEMPT counts workflow attempts, not attempts of this job.
-          # Review the unpublished draft before any rerun that might reach this job.
-          if existing and existing["draft"] and int(os.environ["GITHUB_RUN_ATTEMPT"]) <= 1:
-              raise SystemExit("Review the unpublished draft before rerunning failed jobs")
 
           def inspect(ref, *, optional=False, attempts=1):
               for attempt in range(attempts):
@@ -426,6 +423,32 @@ jobs:
                   raise SystemExit(f"Invalid {arch} image manifest")
               children[arch] = child
 
+          # Reruns create fresh signatures. Select previously uploaded bundles by
+          # exact digest from verified API results, never overwrite draft evidence.
+          existing = find_release()
+          prior = {}
+          if existing:
+              prior = {a["name"]: a.get("digest") for a in pages(f"releases/{existing['id']}/assets")
+                       if a["state"] == "uploaded"}
+          for arch in ("amd64", "arm64"):
+              for key, name in [(arch.upper(), f"cert-probe-{version}-linux-{arch}.tar.gz"),
+                                (arch.upper() + "_SBOM", f"cli-{arch}.cdx.json")]:
+                  (assets / (name + ".sigstore.json")).write_bytes(Path(os.environ[key]).read_bytes())
+          verify = runpy.run_path(".github/trivy/evidence.py")["evidence"]
+          names = verify(assets, commit, index_digest, children, tag, prior=prior)
+          expected = {}
+          for name in names:
+              path = assets / name
+              if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+                  raise SystemExit(f"Invalid local asset: {name}")
+              expected[name] = (path.stat().st_size, digest(path.read_bytes()))
+
+          missing = missing_assets(existing) if existing else []
+          # GITHUB_RUN_ATTEMPT counts workflow attempts, not attempts of this job.
+          # Review the unpublished draft before any rerun that might reach this job.
+          if existing and existing["draft"] and int(os.environ["GITHUB_RUN_ATTEMPT"]) <= 1:
+              raise SystemExit("Review the unpublished draft before rerunning failed jobs")
+
           # A single index source is a Buildx carbon copy. Verify the version before moving aliases.
           print(f"Promoting {source} -> {pinned}", flush=True)
           for name in [version, *aliases]:
@@ -473,7 +496,13 @@ jobs:
                   raise SystemExit("Release assets changed during promotion; review before retrying")
           if missing:
               print("Uploading missing assets:", *missing, flush=True)
-              update_draft("upload", *missing)
+              # Upload the checksum file last so interrupted drafts can resume
+              # even when missing signatures get new signing timestamps.
+              payload = [path for path in missing if Path(path).name != "SHA256SUMS"]
+              if payload:
+                  update_draft("upload", *payload)
+              if str(assets / "SHA256SUMS") in missing:
+                  update_draft("upload", str(assets / "SHA256SUMS"))
           if missing_assets(existing):
               raise SystemExit("Incomplete release; review before rerunning failed jobs")
           if existing["draft"]:

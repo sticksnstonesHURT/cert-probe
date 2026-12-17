@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 
@@ -90,7 +91,7 @@ def build(tree, archive, inventory, raw, locked, arch):
     if raw["bomFormat"] != "CycloneDX" or any(c["name"] in excluded for c in raw["components"]):
         sys.exit("Unexpected scanner inventory")
     detected = {
-        c["name"]: c["version"]
+        re.sub(r"[-_.]+", "-", c["name"].lower()): c["version"]
         for c in raw["components"]
         if c.get("purl", "").startswith("pkg:pypi/")
     }
@@ -173,6 +174,7 @@ def build(tree, archive, inventory, raw, locked, arch):
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
+        "serialNumber": uuid.uuid5(uuid.NAMESPACE_URL, "sha256:" + sha(archive)).urn,
         "version": 1,
         "metadata": {
             "component": {

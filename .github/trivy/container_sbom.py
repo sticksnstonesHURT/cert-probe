@@ -55,9 +55,12 @@ if __name__ == "__main__":
     if sys.argv[1] == "runtime":
         print(json.dumps(runtime(json.load(sys.stdin)), sort_keys=True))
     else:
+        path = Path(sys.argv[1])
+        bom = json.loads(path.read_text())
         check(
-            json.loads(Path(sys.argv[1]).read_text()),
+            bom,
             json.loads(os.environ["RUNTIME"]),
             os.environ["ARCH"],
             json.loads(Path(sys.argv[2]).read_text())["Metadata"]["ImageID"],
         )
+        path.write_text(json.dumps(bom, indent=2, sort_keys=True, allow_nan=False) + "\n")
