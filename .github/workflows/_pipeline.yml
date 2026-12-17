@@ -8,6 +8,13 @@ name: Pipeline
 
 on:
   workflow_call:
+    outputs:
+      sbom_amd64:
+        description: SHA-256 of the validated AMD64 CycloneDX document
+        value: ${{ jobs.build.outputs.sbom_amd64 }}
+      sbom_arm64:
+        description: SHA-256 of the validated ARM64 CycloneDX document
+        value: ${{ jobs.build.outputs.sbom_arm64 }}
     inputs:
       publish:
         description: Push qualified architecture images for index publication
@@ -110,6 +117,9 @@ jobs:
 
   quality:
     name: Lint, types, tests
+    outputs:
+      amd64: ${{ steps.runtime.outputs.amd64 }}
+      arm64: ${{ steps.runtime.outputs.arm64 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -131,6 +141,16 @@ jobs:
 
       - name: Install dependencies from lockfile
         run: uv sync --locked
+
+      - name: Resolve locked production packages per platform
+        id: runtime
+        run: |
+          set -euo pipefail
+          for pair in amd64:x86_64 arm64:aarch64; do
+            packages=$(uv tree --locked --no-dev --format json --python-version 3.12 \
+              --python-platform "${pair#*:}-unknown-linux-gnu" | python3 -I .github/trivy/container_sbom.py runtime)
+            echo "${pair%:*}=$packages" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Check formatting
         run: uv run ruff format --check .
@@ -212,6 +232,8 @@ jobs:
     outputs:
       amd64: ${{ steps.identity.outputs.amd64 }}
       arm64: ${{ steps.identity.outputs.arm64 }}
+      sbom_amd64: ${{ steps.sbom.outputs.amd64 }}
+      sbom_arm64: ${{ steps.sbom.outputs.arm64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -317,6 +339,30 @@ jobs:
             --input /image.tar --scanners vuln --no-progress --list-all-pkgs \
             --config="" --ignorefile="" --format json > "$RUNNER_TEMP/image.json"
           python3 -I .github/trivy/image_gate.py "$RUNNER_TEMP/image.json"
+
+      - name: Generate and reconcile container SBOM
+        id: sbom
+        env:
+          ARCH: ${{ matrix.arch }}
+          RUNTIME: ${{ needs.quality.outputs[matrix.arch] }}
+        run: |
+          set -euo pipefail
+          image=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          bom="$RUNNER_TEMP/container-$ARCH.cdx.json"
+          docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" "$image" image \
+            --input /image.tar --format cyclonedx --config="" --ignorefile="" > "$bom"
+          python3 -I .github/trivy/container_sbom.py "$bom" "$RUNNER_TEMP/image.json"
+          echo "$ARCH=$(sha256sum "$bom" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload container SBOM
+        if: inputs.publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-container-${{ matrix.arch }}
+          path: ${{ runner.temp }}/container-${{ matrix.arch }}.cdx.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
       # PRs only consume the AMD64 artifact. Publication needs both.
       - name: Upload smoke-tested image

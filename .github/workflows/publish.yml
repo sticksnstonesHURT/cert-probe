@@ -55,6 +55,23 @@ jobs:
           path: digests
           merge-multiple: true
 
+      - name: Download container SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-container-*
+          path: sboms
+          merge-multiple: true
+
+      - name: Verify both validated SBOMs survived transfer
+        env:
+          AMD64: ${{ needs.pipeline.outputs.sbom_amd64 }}
+          ARM64: ${{ needs.pipeline.outputs.sbom_arm64 }}
+        run: |
+          set -euo pipefail
+          [[ "$AMD64" =~ ^[0-9a-f]{64}$ && "$ARM64" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  sboms/container-amd64.cdx.json\n%s  sboms/container-arm64.cdx.json\n' \
+            "$AMD64" "$ARM64" | sha256sum --strict --check
+
       - name: Validate received digests
         id: digests
         run: |
@@ -133,6 +150,16 @@ jobs:
               echo "::error::$arch manifest $repo_lc@$expected is not resolvable"
               exit 1
             fi
+            # Match the saved-image config digest to the actual child manifest.
+            # The manifest digest remains the attestation subject for 4F.
+            config=$(docker buildx imagetools inspect --raw "$repo_lc@$expected" | jq -er '.config.digest')
+            [[ "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
+            jq -e --arg config "$config" --arg arch "$arch" '
+              .bomFormat == "CycloneDX" and .metadata.component.type == "container" and
+              ([.metadata.component.properties[] | select(.name == "aquasecurity:trivy:ImageID").value] == [$config]) and
+              any(.components[]; (.purl // "") | startswith("pkg:deb/debian/") and contains("arch=" + $arch)) and
+              any(.components[]; (.purl // "") | startswith("pkg:pypi/"))
+            ' "sboms/container-$arch.cdx.json"
             echo "$arch manifest resolved: $expected"
           done
 

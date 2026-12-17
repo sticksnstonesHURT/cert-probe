@@ -1,4 +1,4 @@
-"""Gate a Trivy image report and list actionable and deferred findings."""
+"""Gate native image and CycloneDX reports and list actionable and deferred findings."""
 
 import json
 import os
@@ -29,11 +29,16 @@ def exceptions(path):
             or entry.keys() != {"cve", "package", "reason", "expires"}
             or not all(isinstance(v, str) and v.strip() for v in entry.values())
             or not any(c.isalnum() for c in entry["reason"])
-            or not re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,}", entry["cve"])
+            or not re.fullmatch(
+                r"CVE-[0-9]{4}-[0-9]{4,}|GHSA-[23456789cfghjmpqrvwx]{4}(?:-[23456789cfghjmpqrvwx]{4}){2}|PYSEC-[0-9]{4}-[0-9]+",
+                entry["cve"],
+            )
             or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+_-]*", entry["package"])
             or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", entry["expires"])
         ):
-            sys.exit("Invalid image exception: require exact CVE, package, reason and YYYY-MM-DD")
+            sys.exit(
+                "Invalid image exception: require exact advisory ID, package, reason and YYYY-MM-DD"
+            )
         key = entry["cve"], entry["package"]
         try:
             expiry = datetime.strptime(entry["expires"], "%Y-%m-%d").date()
@@ -45,58 +50,114 @@ def exceptions(path):
     return active
 
 
-def main(report, policy):
-    active = exceptions(policy)
-    scan = json.loads(report.read_text())
-    if scan["ArtifactType"] != "container_image":
+def coverage(scan, bom, cli):
+    if not bom and scan["ArtifactType"] != "container_image":
         sys.exit("Expected a Trivy container image report")
-    results = scan["Results"]
-    os_count = 0
     python = set()
-    findings = []
-    for result in results:
-        packages = result.get("Packages", [])
+    debian = set()
+    cargo = set()
+    for result in scan["Results"]:
+        packages = result.get("Packages") or []
         if not isinstance(packages, list) or not all(p["Name"] for p in packages):
             sys.exit("Invalid package inventory")
+        if result["Type"] == "cargo":
+            cargo.update((p["Name"], p["Version"]) for p in packages)
         if result["Class"] == "os-pkgs" and result["Type"] == "debian":
-            os_count += len(packages)
+            debian.update(p["Name"] for p in packages)
         if result["Class"] == "lang-pkgs" and result["Type"] == "python-pkg":
             python.update(
-                p["Name"] for p in packages if p["FilePath"].lstrip("/").startswith("app/.venv/")
+                (p["Name"], p.get("Version"))
+                for p in packages
+                if bom or (p.get("FilePath") or "").lstrip("/").startswith("app/.venv/")
             )
-        for vuln in result.get("Vulnerabilities", []):
-            if vuln["Severity"] not in {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}:
-                sys.exit("Invalid vulnerability severity")
-            if vuln["Severity"] in {"HIGH", "CRITICAL"}:
-                findings.append((result["Type"], vuln))
-    if not os_count or not {"fastapi", "cryptography"} <= python:
-        sys.exit("Incomplete image scan: require Debian and /app/.venv fastapi and cryptography")
-
-    lines = [f"Debian packages: {os_count}, /app/.venv packages: {len(python)}"]
-    blocked = 0
-    for kind, vuln in findings:
-        key = vuln["VulnerabilityID"], vuln["PkgName"]
-        fix = vuln.get("FixedVersion", "").strip()
-        if kind == "debian" and not fix:
-            status = "UNFIXED OS"
-        elif key in active:
-            entry = active[key]
-            status = f"NOTICE: EXCEPTION until {entry['expires']}: {entry['reason']}"
+    names = {name for name, _ in python}
+    if not {"cryptography", "pydantic" if cli else "fastapi"} <= names or (not cli and not debian):
+        sys.exit("Incomplete Trivy package discovery")
+    if bom:
+        if scan["ArtifactType"] != "cyclonedx":
+            sys.exit("Expected a CycloneDX scan")
+        document = json.loads(bom.read_text())
+        if document["bomFormat"] != "CycloneDX" or not document["specVersion"]:
+            sys.exit("Invalid CycloneDX document")
+        packages = document["components"]
+        expected = {
+            (c["name"], c["version"]) for c in packages if c.get("purl", "").startswith("pkg:pypi/")
+        }
+        if cli:
+            rust = {
+                (c["name"], c["version"])
+                for c in packages
+                if c.get("purl", "").startswith("pkg:cargo/")
+            }
+            if not rust or rust != cargo:
+                sys.exit("Incomplete CLI Rust coverage")
         else:
-            status = "BLOCK"
-            blocked += 1
-        lines.append(
-            f"{vuln['Severity']} {kind} {key[0]} {key[1]} {vuln['InstalledVersion']} "
-            f"fix={fix or 'none'} {status}"
-        )
-    lines.append(f"HIGH/CRITICAL: {len(findings)}, blocking: {blocked}")
+            os_names = {
+                c["name"] for c in packages if c.get("purl", "").startswith("pkg:deb/debian/")
+            }
+            if not os_names or os_names != debian:
+                sys.exit("Incomplete Debian coverage")
+        if not expected or expected != python:
+            sys.exit(f"Incomplete SBOM Python coverage: {expected - python}")
+    return len(debian), len(python)
+
+
+def main(report, policy, bom=None):
+    active = exceptions(policy)
+    scan = json.loads(report.read_text())
+    cli = bool(bom and bom.name.startswith("cli-"))
+    os_count, python_count = coverage(scan, bom, cli)
+    groups = {"BLOCK": [], "UNFIXED OS": [], "EXCEPTION": []}
+    hints = (
+        {"CLI artifact → update uv.lock or packaging/build-cli.sh"}
+        if cli
+        else {
+            "Debian OS → check python:3.12-slim digest or Dockerfile",
+            "Container Python → update uv.lock for /app/.venv or check base tooling",
+        }
+    )
+    for result in scan["Results"]:
+        kind = result["Type"]
+        os_package = not cli and result["Class"] == "os-pkgs" and kind == "debian"
+        for vuln in result.get("Vulnerabilities") or []:
+            severity = vuln["Severity"]
+            if severity in {"UNKNOWN", "LOW", "MEDIUM"}:
+                continue
+            if severity not in {"HIGH", "CRITICAL"}:
+                sys.exit("Invalid vulnerability severity")
+            key = vuln["VulnerabilityID"], vuln["PkgName"]
+            fix = (vuln.get("FixedVersion") or "").strip()
+            line = f"{severity} {kind} {key[0]} {key[1]} {vuln['InstalledVersion']} fix={fix or 'none'}"
+            if os_package and not fix:
+                groups["UNFIXED OS"].append(line)
+            elif key in active:
+                entry = active[key]
+                groups["EXCEPTION"].append(
+                    f"NOTICE: {line} until {entry['expires']}: {entry['reason']}"
+                )
+            else:
+                groups["BLOCK"].append(line)
+
+    label = bom.name if bom else "Container image"
+    lines = [f"### {label}", f"Debian packages: {os_count}, Python packages: {python_count}"]
+    for group, items in groups.items():
+        lines.append(f"#### {group} ({len(items)})")
+        lines.extend(f"    {item}" for item in items)
+    lines.append("#### Remediation by source")
+    lines.extend(f"- {hint}" for hint in sorted(hints))
     summary = "\n".join(lines)
     print(summary)
     if path := os.getenv("GITHUB_STEP_SUMMARY"):
         with open(path, "a") as output:
-            print(f"### Container vulnerability scan\n\n```text\n{summary}\n```", file=output)
-    return int(blocked > 0)
+            print(summary, file=output)
+    return int(bool(groups["BLOCK"]))
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1]), Path(__file__).with_name("image-exceptions.json")))
+    sys.exit(
+        main(
+            Path(sys.argv[1]),
+            Path(__file__).with_name("image-exceptions.json"),
+            Path(sys.argv[2]) if len(sys.argv) == 3 else None,
+        )
+    )

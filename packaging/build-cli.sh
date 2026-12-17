@@ -13,7 +13,6 @@
 set -euo pipefail
 
 arch="${1:?usage: build-cli.sh <amd64|arm64>}"
-readonly PYINSTALLER_VERSION="6.22.3"
 readonly UV_VERSION="0.13.6"
 readonly GLIBC_FLOOR="2.28"
 readonly SYSTEM_PYTHON="/opt/python/cp312-cp312/bin/python"
@@ -49,7 +48,7 @@ export UV_PYTHON_INSTALL_DIR=/tmp/uv-python
 export UV_CACHE_DIR=/tmp/uv-cache
 export UV_PROJECT_ENVIRONMENT="$venv"
 "$bootstrap/bin/uv" sync --managed-python --python 3.12 --locked --no-dev --no-install-project
-"$bootstrap/bin/uv" pip install --quiet --python "$venv/bin/python" "pyinstaller==${PYINSTALLER_VERSION}"
+"$bootstrap/bin/uv" pip install --quiet --python "$venv/bin/python" -r packaging/freeze-requirements.txt
 
 echo "== build interpreter =="
 "$venv/bin/python" --version
@@ -101,6 +100,8 @@ echo "ok: highest required symbol is GLIBC_$max_glibc"
 
 mkdir -p "$dist_dir"
 tarball="$dist_dir/cert-probe-${version}-linux-${arch}.tar.gz"
+"$bootstrap/bin/uv" tree --locked --no-dev --format json --python-version 3.12 > "$dist_dir/runtime-tree.json"
+"$venv/bin/python" -I packaging/capture.py "$dist_dir/inventory.json"
 tar -C /tmp/pyi-dist -czf "$tarball" probe
 
 echo "== artifact =="

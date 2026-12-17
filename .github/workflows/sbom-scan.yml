@@ -1,0 +1,35 @@
+name: Published SBOM vulnerability scan
+
+on:
+  schedule:
+    - cron: "43 4 * * 2"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag (default latest)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rescan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch published CycloneDX documents
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: python3 -I .github/trivy/fetch_sboms.py
+
+      # 4F: verify each raw document against its attested predicate before scanning.
+      - name: Rescan all four inventories
+        if: steps.fetch.outputs.ready == 'true'
+        run: bash .github/trivy/scan-sboms.sh "$RUNNER_TEMP"/sboms/*.cdx.json
