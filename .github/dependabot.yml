@@ -27,6 +27,11 @@ updates:
   # Reassess inline Trivy and manylinux workflow pins after 4F.
   - package-ecosystem: docker
     directory: /
+    ignore:
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
     schedule:
       interval: weekly
     commit-message:

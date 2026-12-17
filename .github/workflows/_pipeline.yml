@@ -329,9 +329,20 @@ jobs:
           retention-days: 1
           overwrite: true
 
-      - name: Container logs on failure
+      - name: Container diagnostics on failure
         if: failure()
-        run: docker compose logs --no-color || true
+        run: |
+          set -uo pipefail
+          # Omit the command column and never dump the container environment.
+          docker compose ps --all --format '{{.Name}} State={{.State}} Health={{.Health}} ExitCode={{.ExitCode}}' || true
+          docker compose logs --no-color --tail=200 cert-probe || true
+          cid=$(docker compose ps --all --quiet cert-probe | head -n1 || true)
+          if [ -z "$cid" ]; then
+            echo "No cert-probe container available for inspection"
+            exit 0
+          fi
+          docker inspect --format 'Status={{.State.Status}} Running={{.State.Running}} Restarting={{.State.Restarting}} ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} RestartCount={{.RestartCount}} Error={{printf "%q" .State.Error}}' "$cid" || true
+          docker inspect --format '{{with .State.Health}}Health={{.Status}} FailingStreak={{.FailingStreak}}{{range .Log}}{{println}}Start={{.Start}} End={{.End}} ExitCode={{.ExitCode}} Output={{printf "%q" .Output}}{{else}}{{println}}No healthchecks recorded{{end}}{{else}}No healthcheck configured{{end}}' "$cid" || true
 
       - name: Tear down
         if: always()
