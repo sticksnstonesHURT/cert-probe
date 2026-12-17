@@ -682,10 +682,11 @@ codes are for shell control flow.
 
 ### 7.4 `--version`
 
-Prints both names and the one shared version literal:
+The checkpoint source prints both names and the shared version literal. The published
+installation example above still uses v0.3.1.
 
 ```
-probe (cert-probe) 0.3.1
+probe (cert-probe) 0.4.0
 ```
 
 The literal lives in `app/version.py` and is the same value the API reports in its OpenAPI
@@ -1004,18 +1005,13 @@ The release workflow includes a `cli-binaries` job.
 
 - Matrix: AMD64 on `ubuntu-24.04`, ARM64 on `ubuntu-24.04-arm`, both building inside
   `manylinux_2_28` containers (§10.1).
-- PyInstaller `--onedir`, per-architecture `tar.gz`, uploaded as job artifacts.
-- The release job downloads both, generates one combined `SHA256SUMS`, and attaches all
-  three assets to the GitHub Release.
-- The binaries are built from the tagged commit. The release promotes existing image
-  children rather than rebuilding them.
+- Each v0.4.0 archive includes `probe/LICENSE` alongside the launcher and `_internal/`.
+  Both native jobs extract and test their final archives offline before upload.
+- The release job generates `SHA256SUMS`, promotes the original container index by
+  digest and verifies both archives and the checksum file before publishing the draft.
 
-**Rerun handling.** When the Release already exists, the release job uploads the assets with
-`gh release upload --clobber` instead of exiting, so a rerun repairs a release whose asset
-upload failed. If the exact version image tag already exists with identical content it is
-left untouched; an existing tag with different content is refused. The Docker image build
-and promotion logic is untouched; CLI binaries are an additional deliverable, not a
-replacement.
+For interrupted uploads, follow [draft recovery](devsecops.md#release-qualification-and-recovery).
+Published assets cannot be repaired by rerunning the workflow.
 
 Because the binaries gate the Release and the Release gates image promotion, a failed
 binary build blocks a release rather than publishing a partial one. No image is rebuilt at
