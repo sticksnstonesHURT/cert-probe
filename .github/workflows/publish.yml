@@ -42,6 +42,11 @@ jobs:
     name: Publish multi-arch index
     runs-on: ubuntu-24.04
     needs: pipeline
+    outputs:
+      image: ${{ steps.index.outputs.repo }}
+      index: ${{ steps.verified.outputs.digest }}
+      amd64: ${{ steps.digests.outputs.amd64 }}
+      arm64: ${{ steps.digests.outputs.arm64 }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -151,7 +156,7 @@ jobs:
               exit 1
             fi
             # Match the saved-image config digest to the actual child manifest.
-            # The manifest digest remains the attestation subject for 4F.
+            # The manifest digest is the attestation subject.
             config=$(docker buildx imagetools inspect --raw "$repo_lc@$expected" | jq -er '.config.digest')
             [[ "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
             jq -e --arg config "$config" --arg arch "$arch" '
@@ -198,6 +203,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Verify published index
+        id: verified
         env:
           AMD64: ${{ steps.digests.outputs.amd64 }}
           ARM64: ${{ steps.digests.outputs.arm64 }}
@@ -232,7 +238,7 @@ jobs:
               (map({key: .platform.architecture, value: .digest}) | from_entries)
                 == {amd64: $amd64, arm64: $arm64})
           ' "$raw" || { echo "::error::index does not map each platform to its tested digest"; exit 1; }
-          echo "index digest: $index_digest"
+          echo "digest=$index_digest" >> "$GITHUB_OUTPUT"
 
           if [ "$MUTABLE" = "true" ]; then
             for name in main; do
@@ -255,3 +261,83 @@ jobs:
           fi
 
           echo "published $INDEX_TAG ($index_digest) for linux/amd64 and linux/arm64"
+
+  attest:
+    name: Sign and verify published index and platform inventories
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [pipeline, publish-index]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download container SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-container-*
+          path: sboms
+          merge-multiple: true
+
+      - name: Verify both validated SBOMs survived transfer
+        env:
+          AMD64: ${{ needs.pipeline.outputs.sbom_amd64 }}
+          ARM64: ${{ needs.pipeline.outputs.sbom_arm64 }}
+        run: |
+          set -euo pipefail
+          [[ "$AMD64" =~ ^[0-9a-f]{64}$ && "$ARM64" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  sboms/container-amd64.cdx.json\n%s  sboms/container-arm64.cdx.json\n' \
+            "$AMD64" "$ARM64" | sha256sum --strict --check
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: index
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.publish-index.outputs.image }}
+          subject-digest: ${{ needs.publish-index.outputs.index }}
+          create-storage-record: false
+          push-to-registry: false
+
+      - id: amd64
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ needs.publish-index.outputs.image }}
+          subject-digest: ${{ needs.publish-index.outputs.amd64 }}
+          sbom-path: sboms/container-amd64.cdx.json
+          push-to-registry: false
+
+      - id: arm64
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ needs.publish-index.outputs.image }}
+          subject-digest: ${{ needs.publish-index.outputs.arm64 }}
+          sbom-path: sboms/container-arm64.cdx.json
+          push-to-registry: false
+
+      - name: Verify signed index and both exact SBOM predicates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INDEX: ${{ needs.publish-index.outputs.index }}
+          AMD64: ${{ needs.publish-index.outputs.amd64 }}
+          ARM64: ${{ needs.publish-index.outputs.arm64 }}
+          INDEX_FILE: ${{ steps.index.outputs.bundle-path }}
+          AMD_FILE: ${{ steps.amd64.outputs.bundle-path }}
+          ARM_FILE: ${{ steps.arm64.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp "$INDEX_FILE" sboms/container-index.sigstore.json
+          cp "$AMD_FILE" sboms/container-amd64.cdx.json.sigstore.json
+          cp "$ARM_FILE" sboms/container-arm64.cdx.json.sigstore.json
+          python3 -I .github/trivy/evidence.py
