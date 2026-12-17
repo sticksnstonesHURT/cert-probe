@@ -66,3 +66,12 @@ coll = COLLECT(
     upx_exclude=[],
     name="probe",
 )
+
+# Record actual collected sources before the disposable builder disappears.
+import json
+
+with open("/tmp/pyi-inventory.json", "w") as output:
+    json.dump({
+        "sources": [path for _, path, _ in a.pure + a.binaries + a.datas],
+        "bootloader": exe.exefiles[0][1],
+    }, output)

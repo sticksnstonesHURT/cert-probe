@@ -1,0 +1,4 @@
+# These build tools contribute the launcher or modules/data to the frozen CLI.
+pyinstaller==6.22.3
+packaging==26.4
+setuptools==84.2.1
