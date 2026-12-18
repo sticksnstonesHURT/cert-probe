@@ -12,8 +12,9 @@ workflow files are the source of truth and a hash here only rots.
 
 ## Release history
 
-The latest published release is the unsigned [v0.4.0 checkpoint](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.4.0)
-with API v1. The signed v0.5.0 release is in preparation.
+The latest published release is signed [v0.5.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0)
+(`e1b7ec4`). It follows the unsigned [v0.4.0 checkpoint](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.4.0)
+with API v1.
 
 The annotated tag `v0.3.0` (`a2f1f5e`) remains in Git without a GitHub Release.
 [Release run 3](https://github.com/sticksnstonesHURT/cert-probe/actions/runs/46178606103)

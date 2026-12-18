@@ -25,9 +25,9 @@ Test only on systems you own or have permission to assess.
 Only the latest published stable release is supported for security fixes.
 
 See [GitHub Releases](https://github.com/sticksnstonesHURT/cert-probe/releases)
-for the current version (v0.4.0 during v0.5.0 preparation).
+for the current version (currently v0.5.0).
 
-Older releases do not receive security backports.
+Unsigned releases through v0.4.0 are unsupported and receive no security backports.
 
 Security fixes land on `main` for inclusion in the next release.
 
@@ -50,9 +50,12 @@ deadline so affected users have an opportunity to protect themselves.
 - The local CLI permits private-network inspection when the user explicitly
   passes `--allow-private`.
 - Tests generate disposable certificates and keys under `tests/fixture/`.
-- The unsigned v0.4.0 CLI archives have SHA-256 checksums only. The signed
-  v0.5.0 release is in preparation. Please report unexpected verification
-  failures or suspected artifact replacement privately.
+- Older releases through v0.4.0 lack signatures.
+
+The signed v0.5.0 release ships with keyless Sigstore signatures through
+GitHub Artifact Attestations, detached `.sigstore.json` bundles, CycloneDX
+SBOMs and `SHA256SUMS`. [Verify the evidence](docs/devsecops.md#consumer-verification)
+before extraction. Report unexpected failures or suspected replacement privately.
 
 Please report any security-control bypass, unintended private-network access,
 exposure of sensitive material or evidence of release tampering, even when

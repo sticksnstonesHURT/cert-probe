@@ -3,8 +3,7 @@
 **Status: implemented.** Phases 1–3 and 5 are in place; Phase 4 (authentication) is out of
 scope by decision. This document describes the running service, not intentions.
 
-**Contract v1 applies to the latest published [v0.4.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.4.0)
-and the signed v0.5.0 release in preparation.** The source version is `0.5.0`.
+**Contract v1 applies to the latest published [v0.5.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0) release.**
 Inspect the deployed `/openapi.json` for `/v1/check`.
 See [Migrating from v0.3.1](#migrating-from-v031).
 
