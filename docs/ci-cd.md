@@ -12,9 +12,8 @@ workflow files are the source of truth and a hash here only rots.
 
 ## Release history
 
-The latest published release is [v0.3.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.3.1)
-(`28b7ddf`). It predates [API v1 on main](api-v1.md#migrating-from-v031).
-A push to `main` can publish newer functionality without moving `latest`.
+The latest published release is the unsigned [v0.4.0 checkpoint](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.4.0)
+with API v1. The signed v0.5.0 release is in preparation.
 
 The annotated tag `v0.3.0` (`a2f1f5e`) remains in Git without a GitHub Release.
 [Release run 3](https://github.com/sticksnstonesHURT/cert-probe/actions/runs/46178606103)
@@ -27,56 +26,26 @@ v0.3.0 tag and use a fresh version for future releases.
 
 ## 1. The short version
 
-| What you do | What runs | What ends up in GHCR |
-|---|---|---|
-| Open a pull request | quality, integration tests, build both architectures, smoke tests | nothing |
-| Push to `main` | the same, then publish | `sha-<40-hex>`, `main` |
-| Push a `vX.Y.Z` tag | build CLI binaries, then promote the existing `sha-<40-hex>` index | `X.Y.Z`, `X.Y`, `latest` + GitHub Release with the binaries |
-<br>
- 
- The important property: **a release never rebuilds the container image.**
+```text
+PR / main push / publication dispatch
+  quality + dependency scan + IaC scan
+    -> native builds, smoke tests, image scans and SBOM reconciliation
+    -> integration against the saved AMD64 image
+    -> publication only: push both images -> verify and publish index
+    -> main push only: sign and verify index and child SBOMs
 
-It re-points tags at the manifests that already passed smoke tests on `main`.
-
-The one thing a release does build is the standalone `probe` CLI: those executables are
-release assets rather than images, so they do not exist for a `main` push and are compiled
-from the tagged commit.
-
-```mermaid
-flowchart LR
-    A[push to main] --> B[quality and scans]
-    B --> D[build amd64]
-    B --> E[build arm64]
-    D --> C[integration]
-    E --> C
-    C --> P[push both images]
-    P --> F[publish-index]
-    F --> G["sha-full-commit, main"]
-
-    H["tag vX.Y.Z"] --> I[cli-binaries amd64 + arm64]
-    I --> J[release: promote and attach assets]
-    G -. reads index digest .-> J
-    J --> K["X.Y.Z, X.Y, latest<br/>GitHub Release + probe binaries"]
+Version tag
+  native CLI builds -> offline qualification -> SBOM scans
+    -> sign archives and inventories -> verify seven attestations
+    -> check asset conflicts -> promote exact index -> complete and publish draft
 ```
-
----
 
 ## 2. Build and release workflow files
 
-| File | Trigger | Concurrency | Permissions | Purpose |
-|---|---|---|---|---|
-| `pr.yml` | `pull_request` | `pr-<number>`, cancels in progress | `contents: read` | validate a PR |
-| `publish.yml` | push to `main`, `workflow_dispatch` | `publish-<event>-<ref>`, `queue: max` | `contents: read`, `packages: write` | publish `main` |
-| `_pipeline.yml` | `workflow_call` only | none — the caller owns queueing | none at workflow level | shared quality, integration and build jobs |
-| `release.yml` | push of a `v*` tag | `release`, `queue: max` | `contents: write`, `packages: write` | build CLI binaries, promote, create the Release |
-<br>
-
-`_pipeline.yml` never runs on its own. `pr.yml` and `publish.yml` both call it, with `publish: false` and `publish: true` respectively.
-
-See [required check names](devsecops.md#checks-and-trust-boundaries) for the
-`Pipeline /` jobs and separate CodeQL checks.
-
----
+`pr.yml` and `publish.yml` call `_pipeline.yml`. Only publication enables
+registry writes. `release.yml` handles version tags. `codeql.yml` analyzes
+Python and Actions independently. `sbom-scan.yml` verifies published
+evidence before weekly or manual vulnerability analysis.
 
 ## 3. What happens on a pull request
 
@@ -94,7 +63,11 @@ Each build job:
 - Builds locally with Buildx (`load: true`, `push: false`), tagged `sha-<40-hex>-<arch>`.
 - Aliases it to `cert-probe:dev`.
 - Runs `make up`, `make smoke`, then the runtime-hardening assertions.
-- Checks the license label and file and saves the AMD64 image for integration.
+- Checks the license label and file and scans each saved image before upload.
+  AMD64 integration reuses those bytes. On failure the build prints Compose
+  status, the last 200 service log lines and selected container state,
+  restart count, OOM, error and health data including each retained probe's
+  exit code and output. It avoids dumping the container environment.
 
 ### The integration job
 
@@ -119,58 +92,26 @@ What the suite asserts, and its limitations, are in `docs/integration-testing.md
 
 ## 4. What happens on a push to `main`
 
-With `publish: true`, both builds save images. After integration, each
-native `push` job verifies its loaded image ID and then performs these steps.
-
-- Logs in to GHCR.
-- Pushes its single-architecture manifest as `sha-<40-hex>-<arch>`.
-- Captures the registry manifest digest (see §7) and uploads it as the artifact
-  `digest-amd64` / `digest-arm64`, retained one day.
-
-Then `publish-index` in `publish.yml`:
-
-- Downloads both digest artifacts.
-- Validates them and confirms both manifests resolve.
-- Creates one index from those two child digests, tagged `sha-<40-hex>` and `main`.
-
-`main` is only written when the event is a push to the default branch; a manual dispatch produces `sha-<40-hex>` alone. **`latest` is deliberately not touched here.**
-
----
+After integration, push jobs verify the saved image IDs, push by architecture
+and compare registry digests. The index job checks SBOM hashes and image
+config identities before publishing. Only a main push updates `main` and
+runs `attest` to sign and verify index provenance and two platform SBOMs.
+Manual dispatch can publish SHA tags but cannot sign a release candidate.
 
 ## 5. What happens on a tag push
 
-`release.yml` runs two jobs. `cli-binaries` builds the standalone `probe` executables;
-`release` promotes the image and creates the GitHub Release.
+A stable `vX.Y.Z` tag must match the project and application versions.
+Native manylinux jobs build and qualify both final archives and gate their
+reconciled inventories with Trivy. The release job verifies four CLI and
+three container attestations before promoting any tag. See the
+[signing policy](devsecops.md#signing-and-release-evidence).
 
-**`cli-binaries`** — matrix of AMD64 on `ubuntu-24.04` and ARM64 on `ubuntu-24.04-arm`,
-`timeout-minutes: 25`, `permissions: contents: read`. Each leg uses isolated inputs and
-`uv sync --locked` in a digest-pinned manylinux builder. It checks the glibc
-2.28 ceiling and qualifies the final archive offline before upload.
-
-**`release`** — `needs: cli-binaries`, `timeout-minutes: 10`, with these steps:
-
-| Step | What it does |
-|---|---|
-| Check out repository | `fetch-depth: 0` so the annotated tag and its commit are present |
-| Resolve commit and validate version | `git rev-parse "${GITHUB_REF}^{commit}"`; asserts tag = `v` + `pyproject` version = `APP_VERSION`, read from `app/version.py`; rejects anything that is not `X.Y.Z` |
-| Log in to GHCR | needed to read and write tags |
-| Inspect published index and existing release tag | reads `sha-<40-hex>`, extracts both child digests, and classifies `X.Y.Z` as `absent`, `identical` or conflicting |
-| Compute alias eligibility | decides which moving aliases may be written (§8) |
-| Create release tags | copy the original index by digest to each eligible tag |
-| Verify release tags | children, platforms, and digest equality |
-| Download CLI binaries | fetches both architecture artifacts from `cli-binaries` |
-| Generate SHA256SUMS | one checksum file covering both tarballs |
-| Create GitHub Release | attaches both tarballs and `SHA256SUMS`; `--generate-notes` when creating |
-| Write job summary | tags written, digests, and why any alias was skipped |
-
-Because `release` needs `cli-binaries`, a failed binary build blocks promotion: the tag is
-not re-pointed and no partial Release is created.
-
-Conflicting version tags or assets fail closed. Review the draft before rerunning
-failed jobs. Only missing draft assets can be resumed. See
-[release qualification and recovery](devsecops.md#release-qualification-and-recovery).
-
----
+Publish two archives, four raw CycloneDX inventories, seven Sigstore bundles,
+`subjects.json` and finally `SHA256SUMS`. Check names, sizes, upload states
+and digests. Only a reviewed unpublished draft on a later workflow attempt
+can resume missing uploads using matching verified prior signatures.
+Never overwrite an asset. Follow [draft recovery](devsecops.md#release-qualification-and-recovery)
+for interrupted uploads. Conflicts or partial published releases require a new version.
 
 ## 6. Image tags
 
@@ -266,21 +207,15 @@ Version history comes from **Git tags**, not GitHub Releases, because a tag exis
 
 ## 9. Permissions model
 
-The caller grants; a called workflow can only narrow. 
-
-| Job | Declared | Effective on a PR | Effective on publish |
-|---|---|---|---|
-| `quality` | `contents: read` | read | read |
-| `integration` | `contents: read` | read | read |
-| `build` | `contents: read` | read | read |
-| `push` | inherits caller | skipped | `contents: read`, `packages: write` |
-| `publish-index` | `contents: read`, `packages: write` | not present | read + write |
-| `cli-binaries` | `contents: read` | not present | read |
-| `release` | `contents: write`, `packages: write` | not present | read + write |
-
-Fork and Dependabot PRs get a read-only token regardless of what the workflow declares.
-
----
+| Workflow and job | Effective token permissions |
+|---|---|
+| PR caller and reusable quality, dependency, IaC, build and integration jobs | contents read |
+| Publication caller's pipeline job, inherited push jobs and index job | contents read, packages write |
+| Publication `attest` | contents and packages read, id-token and attestations write |
+| Release `cli-binaries` | contents read |
+| Release `release` | contents, packages, id-token and attestations write |
+| SBOM rescan | contents and packages read |
+| CodeQL analyses | contents read, security-events write subject to GitHub fork restrictions |
 
 ## 10. Concurrency
 
@@ -295,7 +230,7 @@ Fork and Dependabot PRs get a read-only token regardless of what the workflow de
 
 Two consequences worth remembering:
 
-- Main runs are serialised, so `main` cannot be overtaken by an older commit.
+- Main runs queue by arrival. Check the commit before retrying older runs.
 
 - Releases are serialised globally, so two versions can never interleave on `latest`.
 	Beyond 100 pending runs, extra runs are cancelled.
@@ -359,7 +294,7 @@ gh release view "v$version" --json assets --jq '.assets[].name'
 
 Require the version tag and source index digests to match. Compare the `linux/amd64` and `linux/arm64` child digests with the source index by
 platform. Inspect each alias eligible under §8 the same way. Tags created together
-must share an index digest. Expect both versioned Linux archives and `SHA256SUMS`.
+must share an index digest. Check all 15 assets (§5) and repeat [consumer verification](devsecops.md#consumer-verification) for both architectures.
 
 ---
 
@@ -383,7 +318,7 @@ must share an index digest. Expect both versioned Linux archives and `SHA256SUMS
 
 - **Prereleases are not supported.** Only `X.Y.Z`; `v1.0.0-rc.1` is rejected.
 
-- **No signing or provenance.** `provenance: false` throughout, no SBOM, no cosign.
+- **Detached evidence.** BuildKit provenance stays disabled. Verify GitHub attestations separately.
 
 - **Release notes reflect merged PRs only.** Work pushed straight to `main` appears in the "Full Changelog" link but not in "What's Changed".
 
@@ -402,8 +337,7 @@ must share an index digest. Expect both versioned Linux archives and `SHA256SUMS
   PyInstaller or glibc-floor failure delays a release even though the image itself is already
   built and tested. That is the safe direction: no partial release.
 
-- **The two integration-test images are pinned by hand** (Caddy, curl); there is no `docker`
-  Dependabot ecosystem. See `docs/integration-testing.md` §9.
+- **The two integration-test images are pinned by hand** (Caddy, curl); review these separately from weekly Dockerfile updates. See `docs/integration-testing.md` §9.
 
 ---
 
