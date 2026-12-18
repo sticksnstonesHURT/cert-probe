@@ -3,7 +3,7 @@
 ## Governance baseline
 
 Branch protection and rulesets checked on 2026-12-18. Other settings
-reflect the previous governance review. The signed v0.5.0 release is in preparation.
+reflect the previous governance review. The latest published release is signed v0.5.0.
 
 | Control | Verified state |
 | --- | --- |
@@ -48,7 +48,8 @@ Branch protection requires all eight from GitHub Actions (app ID `15368`).
 
 ### Workflow maintenance
 
-Weekly Dependabot groups cover `uv` and `github-actions`. Review external
+Weekly Dependabot groups cover `uv`, `github-actions` and `docker`. Docker updates
+ignore Python major and minor jumps. Review external
 action updates as full commit SHAs. Check inline image digests separately,
 including Trivy references and both manylinux builders. Python and uv
 production bases and proxy test images use digests. The Dockerfile frontend
@@ -154,8 +155,7 @@ them to subjects, seven bundles (index, two archives and four SBOMs) and
 
 ## Consumer verification
 
-**After v0.5.0 publication only.** The latest published v0.4.0 checkpoint
-is unsigned. The runner flag first appears in the [hidden gh 2.47.0 command](https://github.com/cli/cli/blob/v2.47.0/pkg/cmd/attestation/verify/verify.go).
+**Verify the signed [v0.5.0 release](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0).** The runner flag first appears in the [hidden gh 2.47.0 command](https://github.com/cli/cli/blob/v2.47.0/pkg/cmd/attestation/verify/verify.go).
 The minimum public release for this flag is [GitHub CLI 2.49.0](https://github.com/cli/cli/releases/tag/v2.49.0). Use gh 2.107.0 or newer for this full
 recipe, which also needs signer and source constraints. Save as
 `verify.sh` and run in a clean directory. Supply an independently trusted
@@ -175,7 +175,7 @@ Stop on any error before extracting or executing the archive.
 ```bash
 #!/usr/bin/env bash
 # Run from a clean directory, with independently trusted COMMIT and INDEX.
-# Usage: bash consumer.sh online | anonymous | offline
+# Usage: bash verify.sh online | anonymous | offline
 # For offline use, transfer the archive and both bundles in advance.
 # Provision ROOT independently on a trusted online system:
 # gh attestation trusted-root > trusted_root.jsonl
