@@ -2,9 +2,8 @@
 
 ## Governance baseline
 
-GitHub API readback for `sticksnstonesHURT/cert-probe` on 2026-12-17.
-The workflow descriptions cover the v0.4.0 checkpoint source. Publication
-requires a separate release run.
+Branch protection and rulesets checked on 2026-12-18. Other settings
+reflect the previous governance review. The signed v0.5.0 release is in preparation.
 
 | Control | Verified state |
 | --- | --- |
@@ -51,7 +50,7 @@ Branch protection requires all eight from GitHub Actions (app ID `15368`).
 
 Weekly Dependabot groups cover `uv` and `github-actions`. Review external
 action updates as full commit SHAs. Check inline image digests separately,
-including both Trivy references and both manylinux builders. Python and uv
+including Trivy references and both manylinux builders. Python and uv
 production bases and proxy test images use digests. The Dockerfile frontend
 and test fixture Python base still use tags. Local `:dev` tags identify builds.
 
@@ -81,7 +80,7 @@ retrying an older run. Only release promotion manages `latest`.
 - The release job checks the tag commit and project version, validates
   both distinct Linux child manifests and copies the original index by
   digest. It checks every destination against the original bytes.
-  For v0.4.0 the exact GHCR tag is `0.4.0`. The `0.4` and `latest`
+  For v0.5.0 the target GHCR tag is `0.5.0`. The `0.5` and `latest`
   aliases move only if eligible under the stable version history.
   GitHub's Latest designation follows the same latest decision.
 - The workflow verifies asset names, upload state, sizes and SHA-256
@@ -93,34 +92,143 @@ retrying an older run. Only release promotion manages `latest`.
   reviewed draft. Use a new version for conflicting uploaded bytes or an
   incomplete published release. Registry and release writes are separate.
 
-## Consumer verification for v0.4.0
+## Container scanning and Python compatibility
 
-**Unsigned checkpoint.** No artifact signatures, SBOMs or provenance
-attestations are supplied. The [accepted trust model](adr/0001-supply-chain-trust-model.md)
-describes the separate v0.5.0 design.
+Each native AMD64 and ARM64 build scans its saved `image.tar` using pinned
+Trivy with a read-only file mount, no Docker socket and `--config="" --ignorefile=""`.
+Fixable HIGH/CRITICAL findings block publication. Unfixed Debian findings
+at these severities remain visible. Unfixed application findings still block.
+Review exact CVE-, GHSA- or PYSEC- exceptions in
+`.github/trivy/image-exceptions.json` with the owner. Maximum lifetime is 90 days.
 
-After publication, run in an empty directory with authenticated GitHub CLI
-access. Require both archives to report `OK` before extraction.
+Weekly Docker Dependabot updates ignore Python major and minor changes.
+Review 3.12 digest and uv changes independently. The Dockerfile uses
+`uv sync --no-python-downloads --python-preference only-system` with locked
+inputs. After `USER app`, Python must resolve to the application virtual
+environment and import uvicorn and the application successfully.
+
+## Inventory and recurring analysis
+
+- `container-amd64.cdx.json` and `container-arm64.cdx.json` describe the
+  saved images. Check the image ID, Debian architecture and installed
+  application environment against the locked production dependency closure.
+  Publication matches each image ID to its child manifest's config digest.
+- `cli-amd64.cdx.json` and `cli-arm64.cdx.json` describe the extracted
+  release archives. Reconcile file hashes, PyInstaller analysis, frozen
+  modules, bootloader and installed package ownership against lock and
+  build pins. Exclude the API-only web stack. Record CPython's OpenSSL
+  separately from the OpenSSL linked into cryptography. Distinguish bundled
+  ELF libraries from dependencies supplied by the host. Static code, frozen
+  modules and dynamic loading can escape scanner detection. Upstream Rust
+  inventories can include build dependencies.
+- Trivy scans CLI inventories before upload. Weekly and manual read-only
+  `.github/workflows/sbom-scan.yml` runs download published evidence,
+  resolve the tag commit and index children, verify bundles and compare
+  raw SBOM bytes against deterministically serialized signed predicates.
+  Only then do scans use a fresh database and group remediation hints by
+  source. The default latest-release scan skips pre-v0.5.0 releases without
+  SBOMs with a notice. Explicit requests require complete evidence.
+
+## Signing and release evidence
+
+The dedicated `publish.yml` job `attest` runs only on pushes to main.
+It reads contents and packages and has `id-token: write` and
+`attestations: write`. GitHub OIDC and Sigstore provide keyless signatures.
+GitHub Artifact Attestations stores three container attestations (SLSA v1
+index provenance and two child-manifest CycloneDX predicates). The signed
+index binds each platform to its digest. No registry attachment is required.
+
+After native qualification, `release.yml` signs provenance and a CycloneDX
+predicate for each final archive. Before moving release tags or publishing
+the draft, verify all seven attestations against repository, exact signer
+workflow, main or release tag ref, peeled commit SHA and subject digest.
+Require `--deny-self-hosted-runners`, `runnerEnvironment == "github-hosted"`
+and `buildTrigger == "push"`. Recover container inventories from verified
+API predicates without rebuilding. Reuse prior draft bundles only when
+verified evidence matches the uploaded digest.
+
+The 15 assets comprise two archives, four raw SBOMs, `subjects.json` mapping
+them to subjects, seven bundles (index, two archives and four SBOMs) and
+`SHA256SUMS` covering those 14 files, uploaded last. See
+[ADR 0001](adr/0001-supply-chain-trust-model.md).
+
+## Consumer verification
+
+**After v0.5.0 publication only.** The latest published v0.4.0 checkpoint
+is unsigned. The runner flag first appears in the [hidden gh 2.47.0 command](https://github.com/cli/cli/blob/v2.47.0/pkg/cmd/attestation/verify/verify.go).
+The minimum public release for this flag is [GitHub CLI 2.49.0](https://github.com/cli/cli/releases/tag/v2.49.0). Use gh 2.107.0 or newer for this full
+recipe, which also needs signer and source constraints. Save as
+`verify.sh` and run in a clean directory. Supply an independently trusted
+full release commit in `COMMIT`. Set `ARCH=arm64` or use the AMD64 default.
+Stop on any error before extracting or executing the archive.
+
+- Online, authenticate gh and Docker to GHCR, set `INDEX` to the expected
+  release index digest and run `bash verify.sh online`.
+- Run `bash verify.sh anonymous` for CLI verification without GitHub login.
+  Trust root retrieval may still use the network.
+- For an air gap, provision `gh attestation trusted-root > trusted_root.jsonl`
+  independently on a trusted connected system. Transfer that trusted file,
+  the archive and both CLI bundles. Set `ROOT` to the trusted file path and
+  run `bash verify.sh offline`. Bundle modes check identity at signing time
+  without checking current repository ownership.
 
 ```bash
-set -eu
-gh release download v0.4.0 --repo sticksnstonesHURT/cert-probe \
-  --pattern 'cert-probe-0.4.0-linux-*.tar.gz' --pattern SHA256SUMS
-sha256sum --check --strict SHA256SUMS
-```
-
-Inspect the GHCR index and both Linux platforms. Compare the top-level
-digest with the release job summary before using the digest-qualified image.
-
-```bash
+#!/usr/bin/env bash
+# Run from a clean directory, with independently trusted COMMIT and INDEX.
+# Usage: bash consumer.sh online | anonymous | offline
+# For offline use, transfer the archive and both bundles in advance.
+# Provision ROOT independently on a trusted online system:
+# gh attestation trusted-root > trusted_root.jsonl
+set -euo pipefail
+repo=sticksnstonesHURT/cert-probe
 image=ghcr.io/sticksnstoneshurt/cert-probe
-docker buildx imagetools inspect "$image:0.4.0"
-digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:0.4.0")
-docker buildx imagetools inspect "$image@$digest"
+tag=v0.5.0
+arch=${ARCH:-amd64}
+[[ $arch == amd64 || $arch == arm64 ]]
+file="cert-probe-${tag#v}-linux-$arch.tar.gz"
+[[ $COMMIT =~ ^[0-9a-f]{40}$ ]]
+cli=(--repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml"
+     --source-ref "refs/tags/$tag" --source-digest "$COMMIT")
+pub=(--repo "$repo" --signer-workflow "$repo/.github/workflows/publish.yml"
+     --source-ref refs/heads/main --source-digest "$COMMIT")
+cdx=(--predicate-type https://cyclonedx.org/bom)
+verify() {
+  gh attestation verify "$@" --deny-self-hosted-runners --format json |
+    jq -e 'any(.[]; .verificationResult.signature.certificate.buildTrigger == "push")'
+}
+case "${1:?online, anonymous or offline}" in
+  online)
+    # Authenticate with gh and log in to ghcr.io for read access first.
+    [[ $INDEX =~ ^sha256:[0-9a-f]{64}$ ]]
+    verify "oci://$image@$INDEX" "${pub[@]}"
+    docker buildx imagetools inspect --raw "$image@$INDEX" > index.json
+    echo "${INDEX#sha256:}  index.json" | sha256sum -c -
+    jq -er '.manifests | select(length == 2 and
+      (map(.platform.os + "/" + .platform.architecture) | sort == ["linux/amd64","linux/arm64"])
+      and (map(.digest) | unique | length == 2)) | .[].digest' index.json |
+      while read -r child; do
+        [[ $child =~ ^sha256:[0-9a-f]{64}$ ]]
+        verify "oci://$image@$child" "${pub[@]}" "${cdx[@]}"
+      done
+    gh release download "$tag" -R "$repo" -p "$file"
+    verify "$file" "${cli[@]}"
+    verify "$file" "${cli[@]}" "${cdx[@]}"
+    ;;
+  anonymous|offline)
+    roots=()
+    if [[ $1 == anonymous ]]; then
+      for name in "$file" "$file.sigstore.json" "cli-$arch.cdx.json.sigstore.json"; do
+        curl -fsSL "https://github.com/$repo/releases/download/$tag/$name" -o "$name"
+      done
+    else
+      roots=(--custom-trusted-root "${ROOT:?set an independently trusted root file}")
+    fi
+    verify "$file" "${cli[@]}" "${roots[@]}" --bundle "$file.sigstore.json"
+    verify "$file" "${cli[@]}" "${roots[@]}" "${cdx[@]}" --bundle "cli-$arch.cdx.json.sigstore.json"
+    ;;
+  *) exit 2 ;;
+esac
 ```
-
-Stop on any mismatch. Checksums and digests detect changed bytes. They
-cannot authenticate the publisher if the reference evidence is replaced.
 
 ## Locked dependencies and quality
 
@@ -182,8 +290,11 @@ severity or suppress all unfixed findings.
 Ruff's full `S` rule family runs in `make check` and the blocking CI quality
 job. Only `tests/**/*.py` exempts `S101` for pytest assertions. Intentional
 test addresses, fixture binds and subprocess calls use line-specific
-`S104`, `S603` or `S607` exemptions with reasons. The archive qualifier uses narrow `S603` exemptions for the
-extracted launcher and the fixed OpenSSL command.
+`S104`, `S603` or `S607` exemptions with reasons. Additional line-specific exemptions cover
+`S108` in `packaging/capture.py` for disposable builder paths and `S603`
+in `packaging/qualify-cli.py` (launcher and OpenSSL), `packaging/cli_sbom.py`
+(readelf), `.github/trivy/evidence.py` (gh verification) and
+`.github/trivy/fetch_sboms.py` (gh API and Docker inspection).
 
 `codeql.yml` analyzes Python and GitHub Actions separately with
 `security-extended` and no build. It runs on PRs targeting `main`, pushes

@@ -19,7 +19,7 @@ Install it into a user-owned prefix with the checksum-verified sequence in
 [Installation](#installation), then:
 
 ```bash
-probe --version                      # probe (cert-probe) 0.3.1
+probe --version                      # probe (cert-probe) 0.4.0
 probe example.com                    # human-readable result
 probe example.com --json | jq .      # CheckResponse JSON (same shape as HTTP 200)
 ```
@@ -61,9 +61,9 @@ needed. CLI release assets are published starting with version `0.3.1` (tag `v0.
 
 ### Layout
 
-The examples install the published `0.3.1` release into
-`~/.local/opt/cert-probe/0.3.1/probe/` and create the symlink
-`~/.local/bin/probe -> ~/.local/opt/cert-probe/0.3.1/probe/probe`. Each version has its own
+The examples install the published `0.4.0` release into
+`~/.local/opt/cert-probe/0.4.0/probe/` and create the symlink
+`~/.local/bin/probe -> ~/.local/opt/cert-probe/0.4.0/probe/probe`. Each version has its own
 directory, so several versions can coexist and an upgrade or rollback is a symlink change.
 
 `~/.local/bin` must be on your `PATH`. If it is not, add
@@ -91,7 +91,7 @@ only that line with `sha256sum --check --strict`.
 (
 set -eu
 
-version=0.3.1                   # stable numeric X.Y.Z, no leading "v"
+version=0.4.0                   # stable numeric X.Y.Z, no leading "v"
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "invalid version: $version (expected stable numeric X.Y.Z without a leading v)" >&2
   exit 1
@@ -185,7 +185,7 @@ staging=""
 
 The checksum file comes from the same GitHub Release as the archive. A matching checksum
 confirms the archive's bytes match that list, but it is not an independent authenticity
-signature: anyone able to replace one release asset could replace both. Release `0.3.1` has
+signature: anyone able to replace one release asset could replace both. Release `0.4.0` has
 no separate signing or provenance evidence.
 
 ### Link the launcher
@@ -197,7 +197,7 @@ refuses to replace an existing file, directory or symlink at `~/.local/bin/probe
 (
 set -eu
 
-version=0.3.1
+version=0.4.0
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "invalid version: $version (expected stable numeric X.Y.Z without a leading v)" >&2
   exit 1
@@ -238,8 +238,8 @@ probe --help
 ```
 
 `command -v probe` prints `~/.local/bin/probe`, `readlink -f` resolves to
-`~/.local/opt/cert-probe/0.3.1/probe/probe`, and `probe --version` prints
-`probe (cert-probe) 0.3.1` with exit status 0. A usage error writes diagnostics to stderr,
+`~/.local/opt/cert-probe/0.4.0/probe/probe`, and `probe --version` prints
+`probe (cert-probe) 0.4.0` with exit status 0. A usage error writes diagnostics to stderr,
 leaves stdout empty and exits 2:
 
 ```bash
@@ -267,7 +267,7 @@ directory and symlink on the same filesystem and replaces the destination with `
 (
 set -eu
 
-version=0.3.1                  # version to activate (new for upgrade, older for rollback)
+version=0.4.0                  # version to activate (new for upgrade, older for rollback)
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "invalid version: $version (expected stable numeric X.Y.Z without a leading v)" >&2
   exit 1
@@ -332,7 +332,7 @@ version was active, activate a remaining version with the
 (
 set -eu
 
-version=0.3.1
+version=0.4.0
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "invalid version: $version (expected stable numeric X.Y.Z without a leading v)" >&2
   exit 1
@@ -682,11 +682,11 @@ codes are for shell control flow.
 
 ### 7.4 `--version`
 
-The checkpoint source prints both names and the shared version literal. The published
-installation example above still uses v0.3.1.
+The source tree for v0.5.0 prints both names and the shared version literal. The published
+installation example above still uses v0.4.0.
 
 ```
-probe (cert-probe) 0.4.0
+probe (cert-probe) 0.5.0
 ```
 
 The literal lives in `app/version.py` and is the same value the API reports in its OpenAPI
@@ -835,16 +835,16 @@ musl/Alpine is explicitly unsupported. There is no static or musllinux build.
 
 CLI release assets are published starting with version `0.3.1` (tag `v0.3.1`). Each release
 carries the assets named `cert-probe-<version>-linux-amd64.tar.gz` and
-`cert-probe-<version>-linux-arm64.tar.gz`; for release `0.3.1` they are:
+`cert-probe-<version>-linux-arm64.tar.gz`; for release `0.4.0` they are:
 
 | Asset | Contents |
 |---|---|
-| `cert-probe-0.3.1-linux-amd64.tar.gz` | `probe/` directory: the `probe` executable plus its `_internal/` bundled dependencies |
-| `cert-probe-0.3.1-linux-arm64.tar.gz` | same, for ARM64 |
+| `cert-probe-0.4.0-linux-amd64.tar.gz` | `probe/` directory: the `probe` executable plus its `_internal/` bundled dependencies |
+| `cert-probe-0.4.0-linux-arm64.tar.gz` | same, for ARM64 |
 | `SHA256SUMS` | checksums for both archives, generated in one pass so both appear in one file |
 
 Asset names carry the **product** name; the archive contains a directory named after the
-**command**. The `0.3.1` archive extracts to `probe/probe` plus `probe/_internal/`. Install
+**command**. The `0.4.0` archive extracts to `probe/probe` plus `probe/LICENSE` and `probe/_internal/`. Install
 the complete `probe/` directory and symlink its launcher as in [Installation](#installation);
 do not copy `probe/probe` on its own.
 
@@ -856,8 +856,7 @@ honestly claim to run in the hardened container this project ships.
 
 ### 10.3 Verification
 
-Checksums are regenerated in the same job that produces the archives, so they always
-describe the bytes actually published. Verify the selected archive with the exact-match
+The release job computes checksums from the final archives transferred from the native builds. Verify the selected archive with the exact-match
 sequence in [Install or add a version](#install-or-add-a-version), then run the installed
 path checks in [Verify the installation](#verify-the-installation). A checksum from the
 same Release is an integrity check, not an independent publisher signature.
@@ -1005,10 +1004,14 @@ The release workflow includes a `cli-binaries` job.
 
 - Matrix: AMD64 on `ubuntu-24.04`, ARM64 on `ubuntu-24.04-arm`, both building inside
   `manylinux_2_28` containers (§10.1).
-- Each v0.4.0 archive includes `probe/LICENSE` alongside the launcher and `_internal/`.
+- Each archive since v0.4.0 includes `probe/LICENSE` alongside the launcher and `_internal/`.
   Both native jobs extract and test their final archives offline before upload.
-- The release job generates `SHA256SUMS`, promotes the original container index by
-  digest and verifies both archives and the checksum file before publishing the draft.
+- For v0.5.0 in preparation, each job reconciles the extracted files with the
+  frozen inventory and scans `cli-<arch>.cdx.json`. The release job verifies
+  provenance and signed inventories before promotion. The 15 assets include
+  both archives, four SBOMs, seven bundles, `subjects.json` and `SHA256SUMS`.
+  After publication, [verify signatures](devsecops.md#consumer-verification)
+  before extracting. The installation example targets unsigned v0.4.0.
 
 For interrupted uploads, follow [draft recovery](devsecops.md#release-qualification-and-recovery).
 Published assets cannot be repaired by rerunning the workflow.

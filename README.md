@@ -4,17 +4,16 @@ A small, security-conscious tool that inspects the TLS certificate of a hostname
 
 It is available two ways: an HTTP API (Docker) and a standalone Linux binary called `probe`. Both call the same inspection engine, so certificate inspection logic is shared, but they run in different environments: system trust stores, DNS resolvers, timing, CLI options such as `--port` and `--allow-private`, and API destination policy can lead to different outcomes.
 
-Python 3.12 · Latest published release [v0.3.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.3.1)
+Python 3.12 · Latest published release [v0.4.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.4.0)
 
-**The API examples below target a build from `main`.** This source tree reports `0.4.0`.
-The unsigned checkpoint is in preparation. Use the published release below for downloads.
+**The API examples apply to v0.4.0 and this source tree (0.5.0).**
+The signed v0.5.0 release is in preparation. Use the unsigned v0.4.0 checkpoint for downloads.
 
 | Build | Inspection routes | Availability |
 |---|---|---|
-| Published `v0.3.1` (image `0.3.1`) | `POST /check` | `/health` only for probes |
-| Current `main` | `POST /v1/check` and deprecated `POST /check` | Adds `/ready`, request size limits, per-IP rate limiting and inspection concurrency limits |
+| Published v0.4.0 and current source | `POST /v1/check` and deprecated `POST /check` | `/health`, `/ready`, request size, rate and concurrency limits |
 
-Upgrading changes some failure bodies even for callers that keep using `/check`.
+Upgrading from v0.3.1 changes some failure bodies even for callers that keep using `/check`.
 See the [client migration guide](docs/api-v1.md#migrating-from-v031) and
 [release history](docs/ci-cd.md#release-history).
 
@@ -243,10 +242,10 @@ directory with the executable and its `_internal/` libraries, which must stay to
 Install the whole directory under a versioned path and symlink its launcher onto `PATH`; no
 root access or system-wide installation is needed.
 
-The complete checksum-verified procedure — including the published `0.3.1` release assets
-(tag `v0.3.1`), verification, upgrade, rollback and removal — is in
+The complete checksum-verified procedure — including the published `0.4.0` release assets
+(tag `v0.4.0`), verification, upgrade, rollback and removal — is in
 [docs/cli.md § Installation](docs/cli.md#installation). The example installs
-`~/.local/opt/cert-probe/0.3.1/probe/` and links `~/.local/bin/probe` to its launcher;
+`~/.local/opt/cert-probe/0.4.0/probe/` and links `~/.local/bin/probe` to its launcher;
 `~/.local/bin` must be on `PATH`. The installation snippets require `bash`, `awk`, `curl`,
 `tar` and GNU coreutils; details are in the guide.
 
