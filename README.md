@@ -4,14 +4,14 @@ A small, security-conscious tool that inspects the TLS certificate of a hostname
 
 It is available two ways: an HTTP API (Docker) and a standalone Linux binary called `probe`. Both call the same inspection engine, so certificate inspection logic is shared, but they run in different environments: system trust stores, DNS resolvers, timing, CLI options such as `--port` and `--allow-private`, and API destination policy can lead to different outcomes.
 
-Python 3.12 · Latest published release [v0.5.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0)
+Python 3.12 · Latest published release [v0.5.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.1)
 
-**The API examples apply to the signed v0.5.0 release.** The `0.5.1` patch is in preparation.
-It changes DNS resolution for both interfaces while preserving the API v1 response contract.
+**The API examples apply to the signed v0.5.1 release.**
+This patch changes DNS resolution for both interfaces while preserving the API v1 response contract.
 
 | Build | Inspection routes | Availability |
 |---|---|---|
-| Published v0.5.0 and current source | `POST /v1/check` and deprecated `POST /check` | `/health`, `/ready`, request size, rate and concurrency limits |
+| Published v0.5.1 | `POST /v1/check` and deprecated `POST /check` | `/health`, `/ready`, request size, rate and concurrency limits |
 
 Upgrading from v0.3.1 changes some failure bodies even for callers that keep using `/check`.
 See the [client migration guide](docs/api-v1.md#migrating-from-v031) and
@@ -245,7 +245,7 @@ root access or system-wide installation is needed.
 [Verify the signed provenance and SBOM attestations](docs/devsecops.md#consumer-verification)
 before extracting the archive. For installation, upgrade, rollback and removal, see
 [docs/cli.md § Installation](docs/cli.md#installation). The example installs
-`~/.local/opt/cert-probe/0.5.0/probe/` and links `~/.local/bin/probe` to its launcher;
+`~/.local/opt/cert-probe/0.5.1/probe/` and links `~/.local/bin/probe` to its launcher;
 `~/.local/bin` must be on `PATH`. The installation snippets require `bash`, `awk`, `curl`,
 `tar`, `gh`, `jq` and GNU coreutils; details are in the guide.
 
@@ -340,11 +340,11 @@ The API only ever allows globally-routable destinations. The CLI defaults to the
 | `2` | Usage or configuration error. |
 | `3` | Network or destination error: blocked destination, DNS failure, DNS timeout, DNS capacity exhaustion, connect failure or timeout, handshake timeout. |
 | `4` | Unexpected internal error. |
-| `130` | Interrupted during inspection (0.5.1 source). |
+| `130` | Interrupted during inspection. |
 
 A certificate finding is a successful answer, reported as HTTP 200 with a `CheckResponse` on the API, so `1` does not mean the tool failed. Engine failures print a `CheckResponse` with `error.kind` on the CLI and exit `3` or `4`; HTTP non-`2xx` inspection failures use `ErrorEnvelope` on `main`. For scripts that need the detail rather than the category, read `error.kind` from `--json`.
 
-Results go to stdout and diagnostics to stderr. An interrupted inspection in `0.5.1` leaves stdout empty, even with `--json`.
+Results go to stdout and diagnostics to stderr. An interrupted inspection leaves stdout empty, even with `--json`.
 
 ---
 
@@ -393,7 +393,7 @@ The service is a deliberate SSRF boundary. Before any byte is sent:
 
 The **CLI** defaults to this same policy, so `probe localhost` is rejected identically. It offers `--allow-private` for inspecting hosts on your own network; that override is a command-line flag and deliberately not an environment variable, so it cannot be enabled for the service. See [Command-line interface](#command-line-interface).
 
-In the `0.5.1` source, the API and CLI check exact hosts aliases first, then query
+The API and CLI check exact hosts aliases first, then query
 A and AAAA concurrently. Use fully qualified names because search suffixes are disabled.
 Each process admits up to 32 DNS lookups without queuing. Excess API lookups return
 `503 dns_capacity_exceeded`. The separate inspection limit defaults to eight.

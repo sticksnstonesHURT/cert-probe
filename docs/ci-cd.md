@@ -12,14 +12,14 @@ workflow files are the source of truth and a hash here only rots.
 
 ## Release history
 
-The latest published release is signed [v0.5.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0)
-(`e1b7ec4`). It follows the unsigned [v0.4.0 checkpoint](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.4.0)
-with API v1.
+The latest published release is signed [v0.5.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.1)
+(`a1dfaf0`). It introduces the shared cancellable DNS resolver. Both native CLI
+jobs enforce [DNS inventory checks](devsecops.md#inventory-and-recurring-analysis).
+The published SBOM vulnerability scan passed for v0.5.1.
 
-The `0.5.1` patch is in preparation. It introduces the shared cancellable resolver.
-Both native CLI jobs must pass the [DNS inventory checks](devsecops.md#inventory-and-recurring-analysis)
-before publication. Keep download and consumer verification examples on v0.5.0
-until the new release is published.
+[v0.5.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0)
+(`e1b7ec4`) was the first signed release. It followed the unsigned
+[v0.4.0 API v1 checkpoint](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.4.0).
 
 The annotated tag `v0.3.0` (`a2f1f5e`) remains in Git without a GitHub Release.
 [Release run 3](https://github.com/sticksnstonesHURT/cert-probe/actions/runs/46178606103)
