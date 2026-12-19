@@ -6,7 +6,8 @@ It is available two ways: an HTTP API (Docker) and a standalone Linux binary cal
 
 Python 3.12 · Latest published release [v0.5.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0)
 
-**The API examples apply to the signed v0.5.0 release.**
+**The API examples apply to the signed v0.5.0 release.** The `0.5.1` patch is in preparation.
+It changes DNS resolution for both interfaces while preserving the API v1 response contract.
 
 | Build | Inspection routes | Availability |
 |---|---|---|
@@ -32,7 +33,7 @@ No HTTP request is ever sent to the target — the handshake is the entire inter
 ```mermaid
 flowchart TD
     C["Client"] --> V["Validate hostname shape"]
-    V --> D["Resolve once: getaddrinfo"]
+    V --> D["Resolve once: hosts or DNS"]
     D --> P{"All addresses<br/>globally routable?"}
     P -- "no" --> B["403 blocked_destination"]
     P -- "yes" --> T["Connect to the validated socket address"]
@@ -339,10 +340,11 @@ The API only ever allows globally-routable destinations. The CLI defaults to the
 | `2` | Usage or configuration error. |
 | `3` | Network or destination error: blocked destination, DNS failure, DNS timeout, DNS capacity exhaustion, connect failure or timeout, handshake timeout. |
 | `4` | Unexpected internal error. |
+| `130` | Interrupted during inspection (0.5.1 source). |
 
 A certificate finding is a successful answer, reported as HTTP 200 with a `CheckResponse` on the API, so `1` does not mean the tool failed. Engine failures print a `CheckResponse` with `error.kind` on the CLI and exit `3` or `4`; HTTP non-`2xx` inspection failures use `ErrorEnvelope` on `main`. For scripts that need the detail rather than the category, read `error.kind` from `--json`.
 
-Results go to stdout and diagnostics to stderr, so `--json` output is always parseable.
+Results go to stdout and diagnostics to stderr. An interrupted inspection in `0.5.1` leaves stdout empty, even with `--json`.
 
 ---
 
@@ -391,9 +393,11 @@ The service is a deliberate SSRF boundary. Before any byte is sent:
 
 The **CLI** defaults to this same policy, so `probe localhost` is rejected identically. It offers `--allow-private` for inspecting hosts on your own network; that override is a command-line flag and deliberately not an environment variable, so it cannot be enabled for the service. See [Command-line interface](#command-line-interface).
 
-DNS runs in one shared, bounded thread pool: 8 workers, 24 queued jobs, 32 operations in flight in total. 
-
-Beyond that the request fails fast with `503 dns_capacity_exceeded` instead of growing the queue. This is designed behaviour, not an outage.
+In the `0.5.1` source, the API and CLI check exact hosts aliases first, then query
+A and AAAA concurrently. Use fully qualified names because search suffixes are disabled.
+Each process admits up to 32 DNS lookups without queuing. Excess API lookups return
+`503 dns_capacity_exceeded`. The separate inspection limit defaults to eight.
+See [resolver behaviour and compatibility](docs/api-v1.md#dns-resolution).
 <br>
 
 ### TLS policy
@@ -548,13 +552,14 @@ make check
 
 This runs `ruff format --check`, `ruff check`, `mypy` and `pytest`. 
 
-The default suite is offline and deterministic: twelve test modules contain 257 test functions before parametrisation, and `make check` runs 435 cases with 15 deselected (13 `integration` and 2 `live`; 450 collected in total).
+The default suite runs offline. Use `uv run pytest --collect-only -q` to see the current
+case count. Integration and live tests run separately.
 
 | Area | Covered |
 |---|---|
 | Hostname validation and normalisation | Length and label limits, URLs, ports, userinfo, brackets, IP literals |
 | Destination policy | Every blocked category, IPv4-mapped unwrapping, mixed-address rejection |
-| DNS capacity | Slot accounting, fail-fast rejection, worker concurrency, shutdown |
+| DNS capacity | Fail-fast admission, concurrent queries, cancellation, timeout cleanup and recovery |
 | Deadline arithmetic | Phase timeouts shrinking to the remaining budget |
 | Certificate handling | DER parsing, error classification, unverified fallback isolation |
 | API contract | Status mapping, response shape, error envelope, tri-state invariants |
@@ -689,7 +694,7 @@ These are the versions the project was tested with, not minimum requirements.
 
 - **Recovery after overload was immediate in the observed requests.** A 2,500-request burst was followed by ten serial requests; the first returned in 10.4 ms against an 8.6 ms baseline. The burst discarded response bodies and status codes, so it does not establish that every attempted request succeeded.
 
-- **DNS exhaustion shows the designed failure mode.** Under a sustained NXDOMAIN load, 78.6% of 15,053 requests returned `503 dns_capacity_exceeded` and 21.4% returned `502 dns_failure`. Both are designed responses, not crashes.
+- **Historical DNS results (before the 0.5.1 resolver change).** Under a sustained NXDOMAIN load, 78.6% of 15,053 requests returned `503 dns_capacity_exceeded` and 21.4% returned `502 dns_failure`. Both are designed responses, not crashes.
 
 - **External targets hit a different constraint.** Against `example.com` at c=20 the service reached 85 RPS at 78–91% CPU, consistent with network round-trip time contributing, though the network was not isolated as the cause.
 

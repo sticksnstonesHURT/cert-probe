@@ -4,6 +4,7 @@
 scope by decision. This document describes the running service, not intentions.
 
 **Contract v1 applies to the latest published [v0.5.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0) release.**
+The `0.5.1` patch in preparation changes [DNS resolution](#dns-resolution) without changing response schemas.
 Inspect the deployed `/openapi.json` for `/v1/check`.
 See [Migrating from v0.3.1](#migrating-from-v031).
 
@@ -431,6 +432,40 @@ when the inspection raises. Consequences worth knowing:
   That is deliberate: what is being limited is in-flight requests.
 - The guard is a plain counter with no lock. It coordinates **only within one event loop in
   one process** and is not a cross-process guarantee; see §10.
+
+### DNS resolution
+
+The API and CLI in the `0.5.1` source share `app/netguard.py`. Each synchronous
+inspection creates a short-lived `asyncio.Runner()` for resolution. A process admits
+32 concurrent lookups and immediately rejects excess work. There is no DNS waiting
+queue, background resolver pool or blocking system lookup fallback.
+
+1. Each lookup reads `/etc/hosts` first. Exact names and aliases match regardless of
+   case or a trailing dot. All matching lines contribute addresses. An invalid IP or
+   scoped IPv6 address such as `fe80::1%eth0` on a matching line fails the lookup.
+   Unrelated malformed entries are ignored. A match takes precedence over DNS.
+2. On a miss, a fresh dnspython resolver reads `/etc/resolv.conf`. Nameservers must
+   be numeric IP addresses. Missing or unreadable configuration, no nameservers,
+   invalid server addresses and DNS-over-HTTPS URLs cause `dns_failure`. Changes
+   visible inside the process's filesystem take effect on the next relevant lookup
+   without restarting the service.
+3. A and AAAA run concurrently with `search=False`. Truncated UDP replies trigger
+   TCP fallback. Allow both transports to the configured resolvers. Unlike glibc/NSS,
+   this path skips `/etc/nsswitch.conf` plugins, mDNS and search suffix expansion.
+   DNS results are deduplicated in IPv4-first order.
+4. A valid empty answer for one family is acceptable if the other supplies usable
+   addresses. A terminal failure in either family (including `SERVFAIL`, `REFUSED`,
+   `NXDOMAIN` or `FormError`) discards partial results. A broken AAAA service can
+   therefore prevent an IPv4 inspection. Every address must pass destination policy
+   before TLS connects to a validated numeric `sockaddr` with the original hostname
+   as SNI. The TLS connection never resolves the hostname again.
+
+The earlier of the DNS and overall deadlines bounds the lookup. The remaining
+budget sets `resolver.lifetime`. On timeout, failure or cancellation, the resolver
+cancels and awaits outstanding queries before releasing the slot. A DNS timeout
+returns HTTP 504 and leaves no resolver thread for interpreter shutdown to join.
+FastAPI inspections still run synchronously. A client disconnect does not
+automatically cancel an in-flight inspection.
 
 ---
 

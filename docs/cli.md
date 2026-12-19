@@ -4,6 +4,11 @@
 AMD64 and ARM64 in each GitHub Release. This document is both the contract — what the CLI
 does and guarantees — and the practical guide: how to install, configure and troubleshoot it.
 
+The download examples use signed v0.5.0, the latest published release. The
+`0.5.1` patch in preparation changes DNS resolution and interruption handling.
+Running `uv run python -m cli --version` from this source prints
+`probe (cert-probe) 0.5.1`.
+
 Related: `docs/ci-cd.md` (how the binaries are built and released),
 `docs/api-v1.md` (the HTTP API, which shares the same inspection engine).
 
@@ -655,6 +660,7 @@ reconsidered. Nothing exposes API custom ports.
 | `2` | Usage or configuration error | argparse failure, `HostnameError`, `ConfigError` |
 | `3` | Network or destination error | `blocked_destination`, `dns_failure`, `dns_timeout`, `dns_capacity_exceeded`, `connection_failure`, `connection_timeout`, `tls_timeout` |
 | `4` | Unexpected internal error | `unknown_error` |
+| `130` | SIGINT (Ctrl+C) during inspection in 0.5.1 | No result or error kind |
 
 Exit `1` deliberately mirrors the API, where a certificate finding is an HTTP `200`
 because it is a *successful answer* (`_STATUS_BY_KIND`, `app/main.py:27`). An expired
@@ -788,6 +794,9 @@ Text output must not label it "days remaining" without that meaning being clear.
 
 ## 9. Stream contract
 
+In `0.5.1`, a `KeyboardInterrupt` during inspection writes `probe: interrupted` to
+stderr and exits 130 with empty stdout. Check the exit status before parsing JSON.
+
 | Stream | Contents |
 |---|---|
 | stdout | results only: the text rendering, or the `--json` document, or `--version` |
@@ -880,9 +889,11 @@ These are properties of the shared engine, not of the CLI, and they carry over u
 - **Overall deadline cap.** The total per-inspection budget is capped at 30 seconds
   (`app/config.py:46`). That cap exists to bound server worker occupancy; the CLI honours
   the same limit rather than removing a control for convenience.
-- **A stuck resolver cannot be killed.** `getaddrinfo` runs in a bounded pool; a worker that
-  outlives its timeout window cannot be forcibly terminated, though the caller is freed
-  immediately.
+- **Resolver compatibility (0.5.1).** Use a fully qualified name or an exact
+  `/etc/hosts` alias. The CLI shares the [API resolver](api-v1.md#dns-resolution),
+  including cancellation, numeric nameservers, IPv4-first DNS results and strict
+  handling of partial failures. NSS plugins, mDNS and search suffixes are unavailable.
+  `--allow-private` changes destination policy only.
 - **The system trust store is the only source of trust.** The engine calls
   `ssl.create_default_context()`, so the frozen binary inherits the host's CA bundle.
   On a minimal container image that ships no CA certificates, every verification fails
@@ -1012,6 +1023,8 @@ The release workflow includes a `cli-binaries` job.
   `manylinux_2_28` containers (§10.1).
 - Each archive includes `probe/LICENSE` alongside the launcher and `_internal/`.
   Both native jobs extract and test their final archives offline before upload.
+- The `0.5.1` build freezes dnspython and omits the web stack, `anyio` and third-party
+  `idna`. See the [frozen DNS module checks](devsecops.md#inventory-and-recurring-analysis).
 - For v0.5.0, each job reconciles the extracted files with the
   frozen inventory and scans `cli-<arch>.cdx.json`. The release job verifies
   provenance and signed inventories before promotion. The 15 assets include

@@ -121,8 +121,9 @@ Releasing is documented in [`ci-cd.md`](ci-cd.md) §11.
 | Container will not start or is unhealthy | `make logs`, then `make inspect` for the active hardening settings |
 | `make up` says not healthy | the healthcheck needs `/health` to answer within 3 s; check `TLS_CHECKER_*` values are valid |
 | `probe` exits `2` | invalid hostname or configuration — [`cli.md`](cli.md) §5.2 |
+| `probe` exits `130` (0.5.1 source) | Inspection interrupted. Expect empty stdout and `probe: interrupted` on stderr. |
 | API returns `429` (`rate_limited`) | per-IP rate limit exhausted; check `Retry-After` — [`api-v1.md`](api-v1.md) §10 |
 | API returns `503` (`capacity_exceeded`) | inspection concurrency limit exhausted; `Retry-After` is present — [`api-v1.md`](api-v1.md) §9 |
-| API returns `503` (`dns_capacity_exceeded`) | DNS subsystem saturated; `Retry-After` is currently not emitted for this engine failure — [`api-v1.md`](api-v1.md) §7, §9 |
+| API returns `503` (`dns_capacity_exceeded`) | DNS subsystem saturated. Respect the `Retry-After` hint — [`api-v1.md`](api-v1.md) §7, §9 |
 | `make integration` refuses to run | a container named `cert-probe` exists; `make down` first |
 | CI-only failure | [`ci-cd.md`](ci-cd.md) §12 |
