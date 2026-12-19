@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
-import socket
+import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -219,64 +220,42 @@ def test_lifespan_stores_injected_settings() -> None:
         assert application.state.settings is injected
 
 
-# --- DNS executor lifecycle (process-level resource) ---
-
-
-def test_lifespan_does_not_shut_down_dns_executor() -> None:
-    """Executor is a process-level resource; lifespan teardown must not replace it.
-
-    Canary: fails if anyone re-introduces shutdown_dns_executor (or any
-    executor-identity-changing call) into the FastAPI lifespan.
-    """
-    netguard.reset_dns_executor_for_tests()
-    original = netguard._executor
-    try:
+def test_lifespan_preserves_shared_dns_capacity() -> None:
+    # An outstanding lookup in another app must still count after shutdown.
+    slots = threading.BoundedSemaphore(1)
+    with patch.object(netguard, "_slots", slots), slots:
         with TestClient(create_app(Settings())):
             pass
-        assert netguard._executor is original, (
-            "lifespan teardown must not replace netguard._executor"
-        )
-    finally:
-        netguard.reset_dns_executor_for_tests()
+        with pytest.raises(netguard.DnsCapacityExceeded):
+            netguard.resolve_and_validate("example.com", 443, Settings(), time.monotonic() + 1)
 
 
 def test_check_endpoint_works_after_sequential_lifespans() -> None:
-    """Endpoint and DNS executor remain usable after sequential lifespans."""
-    netguard.reset_dns_executor_for_tests()
     fake = CheckResult(hostname="example.com", verified=True, hostname_verified=True)
+    with TestClient(create_app(Settings())):
+        pass
 
-    try:
-        with TestClient(create_app(Settings())):
-            pass
+    with TestClient(create_app(Settings())) as client:
+        with patch("app.main.check_certificate", return_value=fake):
+            response = client.post("/check", json={"hostname": "example.com"})
 
-        with TestClient(create_app(Settings())) as client:
-            with patch("app.main.check_certificate", return_value=fake):
-                response = client.post("/check", json={"hostname": "example.com"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["hostname"] == "example.com"
+    assert body["verified"] is True
+    assert body["error"] is None
 
-        assert response.status_code == 200
-        body = response.json()
-        assert body["hostname"] == "example.com"
-        assert body["verified"] is True
-        assert body["error"] is None
+    dns_result = [ipaddress.ip_address("93.184.216.34")]
+    with patch("app.netguard._lookup", return_value=dns_result):
+        addresses = netguard.resolve_and_validate(
+            "example.com",
+            443,
+            Settings(),
+            time.monotonic() + 5,
+        )
 
-        # Prove the shared DNS executor still accepts work after both lifespans.
-        dns_result = [
-            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))
-        ]
-
-        with patch("app.netguard.socket.getaddrinfo", return_value=dns_result):
-            addresses = netguard.resolve_and_validate(
-                "example.com",
-                443,
-                Settings(),
-                time.monotonic() + 5,
-            )
-
-        assert len(addresses) == 1
-        assert str(addresses[0].ip) == "93.184.216.34"
-
-    finally:
-        netguard.reset_dns_executor_for_tests()
+    assert len(addresses) == 1
+    assert str(addresses[0].ip) == "93.184.216.34"
 
 
 # --- API v1 contract (docs/api-v1.md) ---

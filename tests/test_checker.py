@@ -375,9 +375,11 @@ def test_connect_does_not_re_resolve() -> None:
     with (
         patch("app.checker.socket.socket", return_value=mock_sock),
         patch("app.netguard.socket.getaddrinfo") as mock_gai,
+        patch("app.netguard.resolve_and_validate") as resolve,
     ):
         _connect_to_validated(address, _fast_settings(), deadline=time.monotonic() + 10)
     mock_gai.assert_not_called()
+    resolve.assert_not_called()
 
 
 # --- deadline semantics ---

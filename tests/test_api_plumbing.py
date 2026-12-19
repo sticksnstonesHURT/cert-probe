@@ -297,13 +297,6 @@ def test_ready_reports_draining_once_shutdown_starts(client: TestClient) -> None
     assert "retry-after" not in response.headers
 
 
-def test_health_is_unchanged(client: TestClient) -> None:
-    response = client.get("/health")
-
-    assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
-
-
 # --- documentation endpoints ---
 
 

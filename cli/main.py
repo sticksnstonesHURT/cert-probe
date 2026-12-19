@@ -44,6 +44,7 @@ EXIT_CERTIFICATE = 1
 EXIT_USAGE = 2
 EXIT_NETWORK = 3
 EXIT_INTERNAL = 4
+EXIT_INTERRUPTED = 130
 
 # Kinds that describe a destination or transport problem rather than the
 # certificate itself. Together with CERTIFICATE_ERROR_KINDS and "unknown_error"
@@ -243,6 +244,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     try:
         result = check_certificate(hostname, settings, port=args.port, policy=policy)
+    except KeyboardInterrupt:
+        # PyInstaller otherwise reports an unhandled interrupt as a certificate finding.
+        print(f"{PROG}: interrupted", file=sys.stderr)
+        return EXIT_INTERRUPTED
     except Exception:
         # A crash must not be mistaken for a certificate finding (exit 1), so it
         # maps to the documented internal-error code. The traceback stays on

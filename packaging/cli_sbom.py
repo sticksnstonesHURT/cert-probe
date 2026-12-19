@@ -55,12 +55,17 @@ def build(tree, archive, inventory, raw, locked, arch):
     if inventory["files"] != files:
         sys.exit("Final archive differs from PyInstaller output")
     packages = {re.sub(r"[-_.]+", "-", k.lower()): v for k, v in inventory["packages"].items()}
-    excluded = {"fastapi", "uvicorn", "starlette"}
+    excluded = {"anyio", "idna", "fastapi", "uvicorn", "starlette"}
     modules = inventory["modules"]
     roots = {name.split(".")[0] for name in modules}
     if excluded & (packages.keys() | roots):
-        sys.exit("Excluded web package in frozen inventory")
+        sys.exit("Excluded optional or web package in frozen inventory")
+    records = {"IN.A", "IN.AAAA", "ANY.CNAME", "ANY.SOA", "ANY.OPT"}
+    missing = {f"dns.rdtypes.{record}" for record in records} - set(modules)
+    if missing:
+        sys.exit(f"Missing frozen DNS record modules: {sorted(missing)}")
     required = {
+        "dns",
         "annotated_types",
         "pydantic",
         "pydantic_core",
@@ -84,7 +89,7 @@ def build(tree, archive, inventory, raw, locked, arch):
     expected = locked | pins
     if not {"cffi", "annotated-types", "typing-extensions", "typing-inspection"} <= packages.keys():
         sys.exit("Missing frozen support package")
-    if not {"cryptography", "pydantic", "pydantic-core"} <= packages.keys():
+    if not {"dnspython", "cryptography", "pydantic", "pydantic-core"} <= packages.keys():
         sys.exit("Missing required frozen packages")
     if any(expected.get(k) != v for k, v in packages.items()):
         sys.exit(f"Unexplained frozen packages: {packages.items() - expected.items()}")
