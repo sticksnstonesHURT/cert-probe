@@ -25,7 +25,7 @@ Test only on systems you own or have permission to assess.
 Only the latest published stable release is supported for security fixes.
 
 See [GitHub Releases](https://github.com/sticksnstonesHURT/cert-probe/releases)
-for the current version (currently v0.5.0).
+for the current version (currently v0.5.0). The 0.5.1 patch is in preparation.
 
 Unsigned releases through v0.4.0 are unsupported and receive no security backports.
 

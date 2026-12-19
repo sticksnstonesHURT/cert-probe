@@ -110,6 +110,14 @@ environment and import uvicorn and the application successfully.
 
 ## Inventory and recurring analysis
 
+The `0.5.1` patch in preparation adds dnspython (pure Python, ISC,
+`>=2.8.0`, locked at `2.9.2`) to the API and CLI. The frozen CLI uses
+UDP/TCP DNS and ASCII targets. Its PyInstaller spec excludes the web stack
+and unused optional `anyio` and third-party `idna` packages.
+`packaging/cli_sbom.py` checks the dnspython distribution and requires
+`IN.A`, `IN.AAAA`, `ANY.CNAME`, `ANY.SOA` and `ANY.OPT` under `dns.rdtypes`
+in the final PYZ archive. Missing modules fail qualification before upload.
+
 - `container-amd64.cdx.json` and `container-arm64.cdx.json` describe the
   saved images. Check the image ID, Debian architecture and installed
   application environment against the locked production dependency closure.
