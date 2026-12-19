@@ -22,11 +22,19 @@ a = Analysis(
     pathex=[ROOT],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=[
+        "dns.rdtypes.IN.A",
+        "dns.rdtypes.IN.AAAA",
+        "dns.rdtypes.ANY.CNAME",
+        "dns.rdtypes.ANY.SOA",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
+        # Numeric DNS servers over UDP/TCP and ASCII-only target names.
+        "anyio",
+        "idna",
         "fastapi",
         "starlette",
         "uvicorn",

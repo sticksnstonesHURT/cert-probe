@@ -12,9 +12,7 @@ every resolved address is validated before any connect.
 
 Timeouts: each phase (DNS, TCP, TLS handshake) is bounded by
 ``min(phase_timeout, remaining)`` against a monotonic overall deadline
-recomputed before every network call. ``getaddrinfo`` runs in a worker bounded
-by ``future.result(timeout=...)``; a worker that outlives that window cannot be
-killed (Python limitation), but the caller is freed immediately.
+recomputed before every network call. DNS cancellation finishes before returning.
 """
 
 from __future__ import annotations

@@ -5,21 +5,14 @@ byte is sent. Connections then target the validated ``sockaddr`` directly, so a
 later DNS change cannot redirect the request (TOCTOU defence). TLS SNI still
 uses the original hostname, so certificate verification is unaffected.
 
-DNS execution uses a single shared, bounded thread pool. Total in-flight jobs
-(running plus queued) are capped, so a slow or wedged resolver cannot make the
-process spawn unbounded threads. Capacity exhaustion fails fast with
-:class:`DnsCapacityExceeded` rather than queueing indefinitely.
-
-Known limitation: ``ThreadPoolExecutor`` uses non-daemon worker threads, so a
-call to ``getaddrinfo()`` that is stuck in the OS resolver keeps the interpreter
-alive at exit. ``shutdown_dns_executor(wait=False)`` returns immediately but
-cannot forcibly terminate that thread; the bounded behaviour is documented and
-accepted.
+Exact hosts aliases take precedence over absolute DNS queries. The synchronous
+inspection entry point owns a short-lived asyncio loop for each DNS lookup.
+No NSS plugins, search suffix expansion or background resolver workers.
 """
 
 from __future__ import annotations
 
-import concurrent.futures
+import asyncio
 import ipaddress
 import socket
 import threading
@@ -27,7 +20,10 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from ipaddress import IPv4Address, IPv4Network, IPv6Address
-from typing import cast
+from pathlib import Path
+
+import dns.asyncresolver
+import dns.exception
 
 from app.config import Settings
 
@@ -36,15 +32,9 @@ _CGNAT_IPV4 = IPv4Network("100.64.0.0/10")
 
 SockAddr = tuple[str, int] | tuple[str, int, int, int]
 
-_DNS_MAX_WORKERS = 8
-_DNS_MAX_QUEUE = 24
-_DNS_MAX_PENDING = _DNS_MAX_WORKERS + _DNS_MAX_QUEUE
-
-_executor = concurrent.futures.ThreadPoolExecutor(
-    max_workers=_DNS_MAX_WORKERS, thread_name_prefix="netguard-dns"
-)
-_slots = threading.BoundedSemaphore(_DNS_MAX_PENDING)
-_current_capacity: int = _DNS_MAX_PENDING
+_DNS_CAPACITY = 32
+_slots = threading.BoundedSemaphore(_DNS_CAPACITY)
+_HOSTS = Path("/etc/hosts")
 
 
 class NetguardError(Exception):
@@ -161,67 +151,74 @@ def _blocked_category(ip: IPAddress) -> str | None:
     return None
 
 
-def dns_slots_available() -> int:
-    """Return the number of free DNS submission slots. Test helper.
-
-    Relies on ``threading.BoundedSemaphore._value``, which is a private
-    attribute but stable across CPython releases (both the pure-Python and the
-    ``_thread`` C implementation expose it). Not used in production code.
-    """
-    return _slots._value
-
-
-def shutdown_dns_executor(wait: bool = False) -> None:
-    """Shut down the shared DNS executor.
-
-    ``wait=True`` blocks until running ``getaddrinfo()`` calls have returned
-    and all worker threads have exited. ``wait=False`` returns immediately;
-    in-flight workers keep running until the OS resolver returns, at which
-    point they exit. The executor is not restarted by this function; further
-    calls to :func:`resolve_and_validate` fail with :class:`DnsFailure`.
-
-    Idempotent: a second call is a no-op.
-    """
-    _executor.shutdown(wait=wait, cancel_futures=True)
+def _hosts(hostname: str) -> list[IPAddress]:
+    hostname = hostname.lower().rstrip(".")
+    addresses: list[IPAddress] = []
+    try:
+        with _HOSTS.open(encoding="utf-8", errors="replace") as hosts:
+            for line in hosts:
+                fields = line.partition("#")[0].split()
+                if any(alias.lower().rstrip(".") == hostname for alias in fields[1:]):
+                    try:
+                        if "%" in fields[0]:
+                            raise DnsFailure("Scoped hosts addresses are unsupported")
+                        addresses.append(ipaddress.ip_address(fields[0]))
+                    except ValueError as exc:
+                        raise DnsFailure("Invalid matching hosts entry") from exc
+    except FileNotFoundError:
+        pass
+    return addresses
 
 
-def reset_dns_executor_for_tests(
-    max_workers: int = _DNS_MAX_WORKERS,
-    max_pending: int = _DNS_MAX_PENDING,
-) -> None:
-    """Tests only: drain and replace the shared executor.
+async def _lookup(hostname: str, deadline: float) -> list[IPAddress]:
+    addresses = _hosts(hostname)
+    if addresses:
+        return addresses
 
-    ``shutdown(wait=True)`` joins any worker from the previous executor before
-    capacity accounting is reset, so worker count never outlives the semaphore
-    that governs it. If a test wedged a mock without releasing it, this blocks
-    -- which fails the test suite visibly instead of leaking a worker into the
-    next test.
-    """
-    global _executor, _slots, _current_capacity
-    _executor.shutdown(wait=True, cancel_futures=True)
-    _executor = concurrent.futures.ThreadPoolExecutor(
-        max_workers=max_workers, thread_name_prefix="netguard-dns-test"
-    )
-    _slots = threading.BoundedSemaphore(max_pending)
-    _current_capacity = max_pending
+    if time.monotonic() >= deadline:
+        raise DnsTimeout("deadline exceeded before DNS query")
+    try:
+        resolver = dns.asyncresolver.Resolver()
+        # Avoid optional DoH transports and implicit hostname bootstrap lookups.
+        for server in resolver.nameservers:
+            ipaddress.ip_address(str(server))
+    except ValueError as exc:
+        raise DnsFailure("Invalid DNS resolver configuration") from exc
+    # Do not let dnspython's default five-second lifetime cap longer budgets.
+    resolver.lifetime = max(0.0, deadline - time.monotonic())
+
+    async def query(kind: str) -> list[IPAddress]:
+        answer = await resolver.resolve(hostname, kind, search=False, raise_on_no_answer=False)
+        return [ipaddress.ip_address(record.address) for record in answer]
+
+    # A family failure must never allow an unchecked partial answer through.
+    tasks = [asyncio.create_task(query(kind)) for kind in ("A", "AAAA")]
+    try:
+        v4, v6 = await asyncio.gather(*tasks)
+        return v4 + v6
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _submit_dns(hostname: str, port: int) -> concurrent.futures.Future[list[tuple]]:
-    slots = _slots  # bind locally so the release callback uses the acquired semaphore
-    if not slots.acquire(blocking=False):
+async def _resolve(hostname: str, deadline: float) -> list[IPAddress]:
+    if not _slots.acquire(blocking=False):
         raise DnsCapacityExceeded(
-            f"DNS subsystem at capacity ({_current_capacity} concurrent calls); try again shortly"
+            f"DNS subsystem at capacity ({_DNS_CAPACITY} concurrent calls); try again shortly"
         )
     try:
-        future = _executor.submit(socket.getaddrinfo, hostname, port, 0, socket.SOCK_STREAM)
-    except RuntimeError as exc:
-        slots.release()
-        raise DnsFailure(f"DNS executor is shut down: {exc}") from exc
-    except BaseException:
-        slots.release()
-        raise
-    future.add_done_callback(lambda _future: slots.release())
-    return future
+        async with asyncio.timeout(deadline - time.monotonic()):
+            addresses = await _lookup(hostname, deadline)
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            return addresses
+    except (TimeoutError, dns.exception.Timeout) as exc:
+        raise DnsTimeout(f"DNS resolution for {hostname!r} timed out") from exc
+    except (dns.exception.DNSException, OSError) as exc:
+        raise DnsFailure(f"DNS resolution failed for {hostname!r}: {exc}") from exc
+    finally:
+        _slots.release()
 
 
 def resolve_and_validate(
@@ -241,26 +238,21 @@ def resolve_and_validate(
     defaults to ``PUBLIC_ONLY``, so callers that do not opt in get the server
     policy.
     """
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
+    now = time.monotonic()
+    if deadline <= now:
         raise DnsTimeout("overall deadline exceeded before DNS resolution")
-    timeout = min(settings.dns_timeout_seconds, remaining)
-
-    future = _submit_dns(hostname, port)
+    cutoff = min(deadline, now + settings.dns_timeout_seconds)
     try:
-        infos = future.result(timeout=timeout)
-    except TimeoutError as exc:
-        # Best-effort cancel. If the task already started, the done callback
-        # keeps the slot reserved until the underlying getaddrinfo returns.
-        future.cancel()
-        raise DnsTimeout(f"DNS resolution for {hostname!r} exceeded {timeout:.3f}s") from exc
-    except concurrent.futures.CancelledError as exc:
-        raise DnsFailure(f"DNS resolution for {hostname!r} was cancelled") from exc
-    except socket.gaierror as exc:
-        raise DnsFailure(f"DNS resolution failed for {hostname!r}: {exc}") from exc
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("Run synchronous certificate inspection in a worker thread")
+    try:
+        with asyncio.Runner() as runner:
+            infos = runner.run(_resolve(hostname, cutoff))
     except OSError as exc:
-        raise DnsFailure(f"DNS resolution failed for {hostname!r}: {exc}") from exc
-
+        raise DnsFailure("Cannot initialize DNS event loop") from exc
     if not infos:
         raise DnsFailure(f"DNS resolution for {hostname!r} returned no addresses")
 
@@ -278,13 +270,12 @@ def resolve_and_validate(
         fixture_ip = parsed
 
     validated: list[ValidatedAddress] = []
-    for family, socktype, proto, _canonname, raw_sockaddr in infos:
-        if family not in (socket.AF_INET, socket.AF_INET6):
-            raise DnsFailure(
-                f"resolver returned unsupported address family {family} for {hostname!r}"
-            )
-        sockaddr = cast(SockAddr, raw_sockaddr)
-        ip = ipaddress.ip_address(sockaddr[0])
+    for ip in dict.fromkeys(infos):
+        family = socket.AF_INET6 if isinstance(ip, IPv6Address) else socket.AF_INET
+        sockaddr: SockAddr = (
+            (str(ip), port, 0, 0) if isinstance(ip, IPv6Address) else (str(ip), port)
+        )
+        socktype, proto = socket.SOCK_STREAM, socket.IPPROTO_TCP
 
         if fixture_ip is not None:
             compare_ip = ip.ipv4_mapped if isinstance(ip, IPv6Address) and ip.ipv4_mapped else ip

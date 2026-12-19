@@ -358,3 +358,11 @@ def test_cli_import_graph_excludes_the_web_stack_and_app_logging() -> None:
     )
 
     assert result.stdout.strip() == ""
+
+
+def test_interrupted_inspection_exits_130(capsys: pytest.CaptureFixture[str]) -> None:
+    with patch("cli.main.check_certificate", side_effect=KeyboardInterrupt):
+        assert main(["--json", "example.com"]) == 130
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == "probe: interrupted\n"
