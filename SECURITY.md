@@ -25,7 +25,7 @@ Test only on systems you own or have permission to assess.
 Only the latest published stable release is supported for security fixes.
 
 See [GitHub Releases](https://github.com/sticksnstonesHURT/cert-probe/releases)
-for the current version (currently v0.5.0). The 0.5.1 patch is in preparation.
+for the current version (currently v0.5.1).
 
 Unsigned releases through v0.4.0 are unsupported and receive no security backports.
 
@@ -52,7 +52,7 @@ deadline so affected users have an opportunity to protect themselves.
 - Tests generate disposable certificates and keys under `tests/fixture/`.
 - Older releases through v0.4.0 lack signatures.
 
-The signed v0.5.0 release ships with keyless Sigstore signatures through
+The signed v0.5.1 release ships with keyless Sigstore signatures through
 GitHub Artifact Attestations, detached `.sigstore.json` bundles, CycloneDX
 SBOMs and `SHA256SUMS`. [Verify the evidence](docs/devsecops.md#consumer-verification)
 before extraction. Report unexpected failures or suspected replacement privately.

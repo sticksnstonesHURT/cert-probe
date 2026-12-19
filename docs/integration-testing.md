@@ -23,7 +23,7 @@ They exist because the mocked suite cannot see any of this. The unit tests patch
 ASGI stack and the HTTP contract agree — and nothing in the mocked suite exercises
 uvicorn's proxy-header handling at all.
 
-In the `0.5.1` source, the API resolves the single-label name `tls-fixture`
+The API resolves the single-label name `tls-fixture`
 through the [shared resolver](api-v1.md#dns-resolution) on the Compose network.
 The test exemption requires the exact fixture name and address `172.30.0.10`.
 If resolution fails, check the API container's hosts aliases and numeric DNS

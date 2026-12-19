@@ -3,8 +3,8 @@
 **Status: implemented.** Phases 1–3 and 5 are in place; Phase 4 (authentication) is out of
 scope by decision. This document describes the running service, not intentions.
 
-**Contract v1 applies to the latest published [v0.5.0](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0) release.**
-The `0.5.1` patch in preparation changes [DNS resolution](#dns-resolution) without changing response schemas.
+**Contract v1 applies to the latest published [v0.5.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.1) release.**
+The `0.5.1` patch changes [DNS resolution](#dns-resolution) without changing response schemas.
 Inspect the deployed `/openapi.json` for `/v1/check`.
 See [Migrating from v0.3.1](#migrating-from-v031).
 
@@ -435,7 +435,7 @@ when the inspection raises. Consequences worth knowing:
 
 ### DNS resolution
 
-The API and CLI in the `0.5.1` source share `app/netguard.py`. Each synchronous
+The API and CLI share `app/netguard.py`. Each synchronous
 inspection creates a short-lived `asyncio.Runner()` for resolution. A process admits
 32 concurrent lookups and immediately rejects excess work. There is no DNS waiting
 queue, background resolver pool or blocking system lookup fallback.

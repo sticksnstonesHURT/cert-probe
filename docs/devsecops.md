@@ -3,7 +3,7 @@
 ## Governance baseline
 
 Branch protection and rulesets checked on 2026-12-18. Other settings
-reflect the previous governance review. The latest published release is signed v0.5.0.
+reflect the previous governance review. The latest published release is signed v0.5.1.
 
 | Control | Verified state |
 | --- | --- |
@@ -81,8 +81,8 @@ retrying an older run. Only release promotion manages `latest`.
 - The release job checks the tag commit and project version, validates
   both distinct Linux child manifests and copies the original index by
   digest. It checks every destination against the original bytes.
-  For v0.5.0 the target GHCR tag is `0.5.0`. The `0.5` and `latest`
-  aliases move only if eligible under the stable version history.
+  For v0.5.1, promotion updated GHCR tags `0.5.1`, `0.5` and `latest`.
+  The aliases move only when eligible under the stable version history.
   GitHub's Latest designation follows the same latest decision.
 - The workflow verifies asset names, upload state, sizes and SHA-256
   digests before publishing the draft. It never overwrites assets.
@@ -110,7 +110,7 @@ environment and import uvicorn and the application successfully.
 
 ## Inventory and recurring analysis
 
-The `0.5.1` patch in preparation adds dnspython (pure Python, ISC,
+The `0.5.1` patch adds dnspython (pure Python, ISC,
 `>=2.8.0`, locked at `2.9.2`) to the API and CLI. The frozen CLI uses
 UDP/TCP DNS and ASCII targets. Its PyInstaller spec excludes the web stack
 and unused optional `anyio` and third-party `idna` packages.
@@ -163,12 +163,18 @@ them to subjects, seven bundles (index, two archives and four SBOMs) and
 
 ## Consumer verification
 
-**Verify the signed [v0.5.0 release](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.0).** The runner flag first appears in the [hidden gh 2.47.0 command](https://github.com/cli/cli/blob/v2.47.0/pkg/cmd/attestation/verify/verify.go).
+**Verify the signed [v0.5.1 release](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.1).** The runner flag first appears in the [hidden gh 2.47.0 command](https://github.com/cli/cli/blob/v2.47.0/pkg/cmd/attestation/verify/verify.go).
 The minimum public release for this flag is [GitHub CLI 2.49.0](https://github.com/cli/cli/releases/tag/v2.49.0). Use gh 2.107.0 or newer for this full
 recipe, which also needs signer and source constraints. Save as
 `verify.sh` and run in a clean directory. Supply an independently trusted
 full release commit in `COMMIT`. Set `ARCH=arm64` or use the AMD64 default.
 Stop on any error before extracting or executing the archive.
+
+Cross-check these v0.5.1 values independently before use. Only online mode
+verifies the container index.
+
+- `COMMIT=a1dfaf0afa7c7c8e78a102a602969c71ff4afbfa`
+- `INDEX=sha256:c38a4b1c67368ed025c00044ece9048b285ec9a7a0b2732cb61bef7fc122ab9d`
 
 - Online, authenticate gh and Docker to GHCR, set `INDEX` to the expected
   release index digest and run `bash verify.sh online`.
@@ -190,7 +196,7 @@ Stop on any error before extracting or executing the archive.
 set -euo pipefail
 repo=sticksnstonesHURT/cert-probe
 image=ghcr.io/sticksnstoneshurt/cert-probe
-tag=v0.5.0
+tag=v0.5.1
 arch=${ARCH:-amd64}
 [[ $arch == amd64 || $arch == arm64 ]]
 file="cert-probe-${tag#v}-linux-$arch.tar.gz"
