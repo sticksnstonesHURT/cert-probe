@@ -11,7 +11,7 @@
 #
 # Literal references let Dependabot refresh the multi-arch digests.
 # Reuse the same Python base without inheriting the builder's tools.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python_base
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS python_base
 # The pinned slim image predates these Debian security fixes. Remove this
 # targeted upgrade when a refreshed Python base passes the image gate alone.
 RUN sed -i 's|^URIs: http://|URIs: https://|' /etc/apt/sources.list.d/debian.sources \
@@ -20,7 +20,7 @@ RUN sed -i 's|^URIs: http://|URIs: https://|' /etc/apt/sources.list.d/debian.sou
       libc6 libc-bin libssl3t64 openssl openssl-provider-legacy libzstd1 login.defs passwd \
  && rm -rf /var/lib/apt/lists/*
 
-FROM ghcr.io/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv_source
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv_source
 
 # ---------- Stage 1: builder ----------
 FROM python_base AS builder
