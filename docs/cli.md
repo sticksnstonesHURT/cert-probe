@@ -4,7 +4,7 @@
 AMD64 and ARM64 in each GitHub Release. This document is both the contract — what the CLI
 does and guarantees — and the practical guide: how to install, configure and troubleshoot it.
 
-The examples use the latest signed release, [v0.5.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.1).
+The examples use the latest signed release, [v0.5.2](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.2).
 
 Related: `docs/ci-cd.md` (how the binaries are built and released),
 `docs/api-v1.md` (the HTTP API, which shares the same inspection engine).
@@ -21,7 +21,7 @@ Install it into a user-owned prefix with the signature and checksum verification
 [Installation](#installation), then:
 
 ```bash
-probe --version                      # probe (cert-probe) 0.5.1
+probe --version                      # probe (cert-probe) 0.5.2
 probe example.com                    # human-readable result
 probe example.com --json | jq .      # CheckResponse JSON (same shape as HTTP 200)
 ```
@@ -63,9 +63,9 @@ needed. CLI release assets are published starting with version `0.3.1` (tag `v0.
 
 ### Layout
 
-The examples install the published `0.5.1` release into
-`~/.local/opt/cert-probe/0.5.1/probe/` and create the symlink
-`~/.local/bin/probe -> ~/.local/opt/cert-probe/0.5.1/probe/probe`. Each version has its own
+The examples install the published `0.5.2` release into
+`~/.local/opt/cert-probe/0.5.2/probe/` and create the symlink
+`~/.local/bin/probe -> ~/.local/opt/cert-probe/0.5.2/probe/probe`. Each version has its own
 directory, so several versions can coexist and an upgrade or rollback is a symlink change.
 
 `~/.local/bin` must be on your `PATH`. If it is not, add
@@ -83,7 +83,7 @@ commit before exporting it in the same shell. For another signed version,
 change the script tag, installation version and trusted commit together.
 
 ```bash
-export COMMIT=a1dfaf0afa7c7c8e78a102a602969c71ff4afbfa
+export COMMIT=bc823818e3076004a8d0e7c3b06a4d5a8eb966ab
 ```
 
 Run this block in `bash`. It downloads into a clean temporary directory,
@@ -103,7 +103,7 @@ only that line with `sha256sum --check --strict`.
 (
 set -eu
 
-version=0.5.1                   # stable numeric X.Y.Z, no leading "v"
+version=0.5.2                   # stable numeric X.Y.Z, no leading "v"
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "invalid version: $version (expected stable numeric X.Y.Z without a leading v)" >&2
   exit 1
@@ -207,7 +207,7 @@ refuses to replace an existing file, directory or symlink at `~/.local/bin/probe
 (
 set -eu
 
-version=0.5.1
+version=0.5.2
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "invalid version: $version (expected stable numeric X.Y.Z without a leading v)" >&2
   exit 1
@@ -248,8 +248,8 @@ probe --help
 ```
 
 `command -v probe` prints `~/.local/bin/probe`, `readlink -f` resolves to
-`~/.local/opt/cert-probe/0.5.1/probe/probe`, and `probe --version` prints
-`probe (cert-probe) 0.5.1` with exit status 0. A usage error writes diagnostics to stderr,
+`~/.local/opt/cert-probe/0.5.2/probe/probe`, and `probe --version` prints
+`probe (cert-probe) 0.5.2` with exit status 0. A usage error writes diagnostics to stderr,
 leaves stdout empty and exits 2:
 
 ```bash
@@ -277,7 +277,7 @@ directory and symlink on the same filesystem and replaces the destination with `
 (
 set -eu
 
-version=0.5.1                  # version to activate (new for upgrade, older for rollback)
+version=0.5.2                  # version to activate (new for upgrade, older for rollback)
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "invalid version: $version (expected stable numeric X.Y.Z without a leading v)" >&2
   exit 1
@@ -342,7 +342,7 @@ version was active, activate a remaining version with the
 (
 set -eu
 
-version=0.5.1
+version=0.5.2
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "invalid version: $version (expected stable numeric X.Y.Z without a leading v)" >&2
   exit 1
@@ -693,10 +693,10 @@ codes are for shell control flow.
 
 ### 7.4 `--version`
 
-The published v0.5.1 launcher prints the shared version literal.
+The published v0.5.2 launcher prints the shared version literal.
 
 ```
-probe (cert-probe) 0.5.1
+probe (cert-probe) 0.5.2
 ```
 
 The literal lives in `app/version.py` and is the same value the API reports in its OpenAPI
@@ -848,19 +848,19 @@ musl/Alpine is explicitly unsupported. There is no static or musllinux build.
 
 CLI release assets are published starting with version `0.3.1` (tag `v0.3.1`). Each release
 carries the assets named `cert-probe-<version>-linux-amd64.tar.gz` and
-`cert-probe-<version>-linux-arm64.tar.gz`; for release `0.5.1` the 15 assets are:
+`cert-probe-<version>-linux-arm64.tar.gz`; for release `0.5.2` the 15 assets are:
 
 | Asset | Contents |
 |---|---|
-| `cert-probe-0.5.1-linux-amd64.tar.gz` | `probe/` directory: the `probe` executable plus its `_internal/` bundled dependencies |
-| `cert-probe-0.5.1-linux-arm64.tar.gz` | same, for ARM64 |
+| `cert-probe-0.5.2-linux-amd64.tar.gz` | `probe/` directory: the `probe` executable plus its `_internal/` bundled dependencies |
+| `cert-probe-0.5.2-linux-arm64.tar.gz` | same, for ARM64 |
 | `cli-<arch>.cdx.json`, `container-<arch>.cdx.json` | four CycloneDX SBOMs across both architectures |
 | `*.sigstore.json` | seven detached bundles for the index, both archives and all four SBOMs |
 | `subjects.json` | source commit, index and SBOM subject digests |
 | `SHA256SUMS` | checksums for the other 14 assets |
 
 Asset names carry the **product** name; the archive contains a directory named after the
-**command**. The `0.5.1` archive extracts to `probe/probe` plus `probe/LICENSE` and `probe/_internal/`. Install
+**command**. The `0.5.2` archive extracts to `probe/probe` plus `probe/LICENSE` and `probe/_internal/`. Install
 the complete `probe/` directory and symlink its launcher as in [Installation](#installation);
 do not copy `probe/probe` on its own.
 
@@ -890,7 +890,7 @@ These are properties of the shared engine, not of the CLI, and they carry over u
 - **Overall deadline cap.** The total per-inspection budget is capped at 30 seconds
   (`app/config.py:46`). That cap exists to bound server worker occupancy; the CLI honours
   the same limit rather than removing a control for convenience.
-- **Resolver compatibility (0.5.1).** Use a fully qualified name or an exact
+- **Resolver compatibility (since 0.5.1).** Use a fully qualified name or an exact
   `/etc/hosts` alias. The CLI shares the [API resolver](api-v1.md#dns-resolution),
   including cancellation, numeric nameservers, IPv4-first DNS results and strict
   handling of partial failures. NSS plugins, mDNS and search suffixes are unavailable.
@@ -1024,9 +1024,9 @@ The release workflow includes a `cli-binaries` job.
   `manylinux_2_28` containers (§10.1).
 - Each archive includes `probe/LICENSE` alongside the launcher and `_internal/`.
   Both native jobs extract and test their final archives offline before upload.
-- The `0.5.1` build freezes dnspython and omits the web stack, `anyio` and third-party
+- The `0.5.2` build freezes dnspython and omits the web stack, `anyio` and third-party
   `idna`. See the [frozen DNS module checks](devsecops.md#inventory-and-recurring-analysis).
-- For v0.5.1, each job reconciles the extracted files with the
+- For v0.5.2, each job reconciles the extracted files with the
   frozen inventory and scans `cli-<arch>.cdx.json`. The release job verifies
   provenance and signed inventories before promotion. The 15 assets include
   both archives, four SBOMs, seven bundles, `subjects.json` and `SHA256SUMS`.
