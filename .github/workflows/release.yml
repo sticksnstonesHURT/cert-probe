@@ -141,6 +141,7 @@ jobs:
     # than publishing a release without its artifacts.
     needs: cli-binaries
     permissions:
+      actions: read     # inspect Publish runs for the tagged commit
       id-token: write
       attestations: write
       contents: write   # create the GitHub Release
@@ -201,6 +202,32 @@ jobs:
             echo "major=$major"
             echo "minor=$minor"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Wait for successful main publication
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs"
+          while true; do
+            state=$(gh api "$endpoint?branch=main&event=push&head_sha=$COMMIT&per_page=1" |
+              jq -er --arg sha "$COMMIT" '
+                .workflow_runs[0]
+                | select(.head_sha == $sha and .head_branch == "main" and .event == "push")
+                | if .status == "completed" then .conclusion else .status end') || {
+              echo "::error::Cannot confirm a main Publish run for $COMMIT"
+              exit 1
+            }
+            case "$state" in
+              success) break ;;
+              queued|in_progress|waiting|pending|requested)
+                echo "Publish for $COMMIT is $state. Checking again in 15 seconds."
+                sleep 15 ;;
+              *) echo "::error::Publish for $COMMIT ended with $state"; exit 1 ;;
+            esac
+          done
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
