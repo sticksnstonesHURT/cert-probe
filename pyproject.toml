@@ -10,9 +10,9 @@ requires-python = ">=3.12"
 dependencies = [
     "cryptography>=51.0.1",
     "dnspython>=2.8.0",
-    "fastapi>=0.168.0",
+    "fastapi>=0.168.3",
     "pydantic>=2.14.4",
-    "uvicorn>=0.57.0",
+    "uvicorn>=0.58.0",
 ]
 
 [project.scripts]
@@ -21,9 +21,9 @@ probe = "cli.main:main"
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
-    "mypy>=2.4.1",
+    "mypy>=2.5.0",
     "pytest>=9.2.0",
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
 ]
 
 [tool.hatch.build.targets.wheel]

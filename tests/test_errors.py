@@ -245,8 +245,9 @@ def test_internal_error_is_logged_once_with_request_id_and_original_exception(
     assert "unhandled exception" in message
     assert "POST" in message and "/check" in message
     assert "request_id=trace-500" in message
-    assert records[0].exc_info is not None
-    exc_type, exc_value, exc_tb = records[0].exc_info
+    exc_info = records[0].exc_info
+    assert isinstance(exc_info, tuple)
+    exc_type, exc_value, exc_tb = exc_info
     assert exc_type is RuntimeError
     assert isinstance(exc_value, RuntimeError)
     assert str(exc_value) == "boom-secret"
