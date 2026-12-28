@@ -3,7 +3,7 @@
 **Status: implemented.** Phases 1–3 and 5 are in place; Phase 4 (authentication) is out of
 scope by decision. This document describes the running service, not intentions.
 
-**Contract v1 applies to the latest published [v0.5.2](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.2) release.**
+**Contract v1 applies to the latest published [v0.5.3](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.3) release.**
 The `0.5.1` patch changes [DNS resolution](#dns-resolution) without changing response schemas.
 Inspect the deployed `/openapi.json` for `/v1/check`.
 See [Migrating from v0.3.1](#migrating-from-v031).

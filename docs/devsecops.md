@@ -3,7 +3,7 @@
 ## Governance baseline
 
 Branch protection and rulesets checked on 2026-12-18. Other settings
-reflect the previous governance review. The latest published release is signed v0.5.2.
+reflect the previous governance review. The latest published release is signed v0.5.3.
 
 | Control | Verified state |
 | --- | --- |
@@ -81,7 +81,7 @@ retrying an older run. Only release promotion manages `latest`.
 - The release job checks the tag commit and project version, validates
   both distinct Linux child manifests and copies the original index by
   digest. It checks every destination against the original bytes.
-  For v0.5.2, promotion updated GHCR tags `0.5.2`, `0.5` and `latest`.
+  For v0.5.3, promotion updated GHCR tags `0.5.3`, `0.5` and `latest`.
   The aliases move only when eligible under the stable version history.
   GitHub's Latest designation follows the same latest decision.
 - The workflow verifies asset names, upload state, sizes and SHA-256
@@ -171,18 +171,18 @@ them to subjects, seven bundles (index, two archives and four SBOMs) and
 
 ## Consumer verification
 
-**Verify the signed [v0.5.2 release](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.2).** The runner flag first appears in the [hidden gh 2.47.0 command](https://github.com/cli/cli/blob/v2.47.0/pkg/cmd/attestation/verify/verify.go).
+**Verify the signed [v0.5.3 release](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.3).** The runner flag first appears in the [hidden gh 2.47.0 command](https://github.com/cli/cli/blob/v2.47.0/pkg/cmd/attestation/verify/verify.go).
 The minimum public release for this flag is [GitHub CLI 2.49.0](https://github.com/cli/cli/releases/tag/v2.49.0). Use gh 2.107.0 or newer for this full
 recipe, which also needs signer and source constraints. Save as
 `verify.sh` and run in a clean directory. Supply an independently trusted
 full release commit in `COMMIT`. Set `ARCH=arm64` or use the AMD64 default.
 Stop on any error before extracting or executing the archive.
 
-Cross-check these v0.5.2 values independently before use. Only online mode
+Cross-check these v0.5.3 values independently before use. Only online mode
 verifies the container index.
 
-- `COMMIT=bc823818e3076004a8d0e7c3b06a4d5a8eb966ab`
-- `INDEX=sha256:e50890c82c6eef454aef772b087f37163398b4d9372c3fcdf1b6cabb75e43ef0`
+- `COMMIT=69833e7d108b156ea4c44dc502a65711b8631e54`
+- `INDEX=sha256:a34e2dd15435278a3332824071135df913b0d9caea02d8f3eb16276274551e45`
 
 - Online, authenticate gh and Docker to GHCR, set `INDEX` to the expected
   release index digest and run `bash verify.sh online`.
@@ -204,7 +204,7 @@ verifies the container index.
 set -euo pipefail
 repo=sticksnstonesHURT/cert-probe
 image=ghcr.io/sticksnstoneshurt/cert-probe
-tag=v0.5.2
+tag=v0.5.3
 arch=${ARCH:-amd64}
 [[ $arch == amd64 || $arch == arm64 ]]
 file="cert-probe-${tag#v}-linux-$arch.tar.gz"
