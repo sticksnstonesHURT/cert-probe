@@ -93,6 +93,14 @@ retrying an older run. Only release promotion manages `latest`.
   reviewed draft. Use a new version for conflicting uploaded bytes or an
   incomplete published release. Registry and release writes are separate.
 
+## Shutdown readiness
+
+Uvicorn closes its listening sockets before lifespan shutdown sets `ready = False`.
+A proxy may see connection refusal immediately after the last successful `/ready`
+probe. Do not wait for a draining 503 before removing an instance from rotation.
+Phase 6 will define how the proxy stops routing new traffic before deployment
+sends SIGTERM and lets in-flight inspections finish.
+
 ## Container scanning and Python compatibility
 
 Each native AMD64 and ARM64 build scans its saved `image.tar` using pinned

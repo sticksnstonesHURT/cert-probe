@@ -78,15 +78,19 @@ answer**, not a failure of the request.
 | `POST` | `/v1/check` | Inspect a hostname's certificate (**canonical**) | yes |
 | `POST` | `/check` | Deprecated alias for `/v1/check` | no — see §8 |
 | `GET` | `/health` | Liveness: process is up. No DNS, no TLS | no |
-| `GET` | `/ready` | Readiness: started and not draining. No DNS, no TLS | no |
+| `GET` | `/ready` | Application readiness flag. No DNS, no TLS | no |
 | `GET` | `/openapi.json` | Machine-readable contract | no |
 
 `/health` and `/ready` are deliberately unversioned: they are infrastructure probes, and
 their contract is a status code plus a one-field body (`{"status": ...}`). They are the one
 place that does **not** use the error envelope, because a probe answer must stay trivial to
-parse; `/ready` returns `503` with `{"status": "draining"}` while shutting down. The
-draining `503` response is explicitly declared in the OpenAPI `/ready` operation with an
-inline schema; it is not an `ErrorEnvelope` and carries no `Retry-After`.
+parse. If the handler runs with `ready = False`, it returns HTTP 503 with
+`{"status": "draining"}`. OpenAPI declares this inline schema separately from
+`ErrorEnvelope`. The response carries no `Retry-After`.
+
+Uvicorn closes listening sockets before lifespan shutdown sets `ready = False`.
+New proxy connections can therefore be refused without an observable 503 window.
+Phase 6 will define explicit traffic draining at the reverse proxy and deployment layer.
 
 Only `POST` is accepted on the inspection endpoints; other methods return `405` in the
 standard error envelope.

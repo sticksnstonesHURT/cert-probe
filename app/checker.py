@@ -323,6 +323,10 @@ def _collect_verified(
     sock = _open_connection(settings, deadline, addresses)
     der: bytes | None = None
     try:
+        ctx = ssl.create_default_context()
+        ctx.minimum_version = _MIN_TLS_VERSION
+        if settings.additional_ca_file is not None:
+            ctx.load_verify_locations(cafile=settings.additional_ca_file)
         sock.settimeout(
             _phase_timeout(
                 settings.tls_handshake_timeout_seconds,
@@ -331,10 +335,6 @@ def _collect_verified(
                 kind="tls_timeout",
             )
         )
-        ctx = ssl.create_default_context()
-        ctx.minimum_version = _MIN_TLS_VERSION
-        if settings.additional_ca_file is not None:
-            ctx.load_verify_locations(cafile=settings.additional_ca_file)
         try:
             with ctx.wrap_socket(sock, server_hostname=hostname) as wrapped:
                 der = wrapped.getpeercert(binary_form=True)
@@ -385,6 +385,10 @@ def _inspect_unverified(
         return None
     der: bytes | None = None
     try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False  # must precede CERT_NONE
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.minimum_version = _MIN_TLS_VERSION
         sock.settimeout(
             _phase_timeout(
                 settings.tls_handshake_timeout_seconds,
@@ -393,10 +397,6 @@ def _inspect_unverified(
                 kind="tls_timeout",
             )
         )
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname = False  # must precede CERT_NONE
-        ctx.verify_mode = ssl.CERT_NONE
-        ctx.minimum_version = _MIN_TLS_VERSION
         with ctx.wrap_socket(sock, server_hostname=hostname) as wrapped:
             der = wrapped.getpeercert(binary_form=True)
     except (_CheckFailure, ssl.SSLError, OSError, ValueError):

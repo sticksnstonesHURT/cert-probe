@@ -13,7 +13,7 @@
 set -euo pipefail
 
 arch="${1:?usage: build-cli.sh <amd64|arm64>}"
-readonly UV_VERSION="0.13.6"
+readonly UV_VERSION="0.14.0"
 readonly GLIBC_FLOOR="2.28"
 readonly SYSTEM_PYTHON="/opt/python/cp312-cp312/bin/python"
 

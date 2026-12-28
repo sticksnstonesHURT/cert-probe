@@ -128,11 +128,13 @@ This is a liveness answer only: it does not resolve DNS, open a connection or to
 
 ### `GET /ready`
 
-Readiness state: `{"status":"ready"}` with HTTP `200` once startup has finished, and
-`{"status":"draining"}` with HTTP `503` once shutdown has begun.
-Like `/health` it performs no DNS or TLS work: it reports the process lifecycle, not whether
-an arbitrary destination is reachable.
-Use `/health` for liveness restarts and `/ready` to drain a proxy before stopping the container.
+After startup, `/ready` returns HTTP 200 with `{"status":"ready"}`. If the application
+handles a probe with readiness disabled, it returns HTTP 503 with `{"status":"draining"}`.
+Neither probe performs DNS or TLS work.
+
+Use `/health` for liveness and `/ready` for startup readiness. Uvicorn closes listening
+sockets before lifespan shutdown clears readiness. Proxies can see connection refusal
+without ever seeing a 503. Phase 6 will address explicit draining at the proxy and deployment layer.
 <br>
 
 ### `POST /v1/check`

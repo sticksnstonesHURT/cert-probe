@@ -22,7 +22,9 @@ from app.checker import (
     _cert_error_message,
     _CheckFailure,
     _classify_cert_error,
+    _collect_verified,
     _connect_to_validated,
+    _inspect_unverified,
     _parse_der,
     _phase_timeout,
     check_certificate,
@@ -422,6 +424,39 @@ def test_overall_deadline_exhausted_before_handshake_is_tls_timeout() -> None:
     assert result.error is not None
     assert result.error.kind == "tls_timeout"
     assert "overall deadline" in result.error.message
+
+
+@pytest.mark.parametrize("verified", [True, False], ids=["verified", "metadata"])
+@pytest.mark.parametrize("elapsed", [0.6, 0.45], ids=["expired", "reduced"])
+def test_handshake_budget_after_context_setup(verified: bool, elapsed: float) -> None:
+    sock = MagicMock(spec=socket.socket)
+    ctx = _verified_ctx(_wrapped(VALID_DER))
+    clock = MagicMock(return_value=0.0)
+
+    def setup(*args: object) -> MagicMock:
+        clock.return_value = elapsed
+        return ctx
+
+    factory = "create_default_context" if verified else "SSLContext"
+    inspect = _collect_verified if verified else _inspect_unverified
+    with (
+        patch("app.checker._open_connection", return_value=sock),
+        patch("app.checker.time.monotonic", clock),
+        patch.object(ssl, factory, side_effect=setup),
+    ):
+        if elapsed >= 0.5:
+            if verified:
+                with pytest.raises(_CheckFailure) as failure:
+                    inspect("example.com", _fast_settings(), 0.5, _validated(PUBLIC_IP))
+                assert failure.value.kind == "tls_timeout"
+            else:
+                assert inspect("example.com", _fast_settings(), 0.5, _validated(PUBLIC_IP)) is None
+            ctx.wrap_socket.assert_not_called()
+        else:
+            assert inspect("example.com", _fast_settings(), 0.5, _validated(PUBLIC_IP))
+            sock.settimeout.assert_called_once_with(pytest.approx(0.05))
+            ctx.wrap_socket.assert_called_once_with(sock, server_hostname="example.com")
+    sock.close.assert_called_once()
 
 
 # --- engine parameters (port, destination policy) ---
