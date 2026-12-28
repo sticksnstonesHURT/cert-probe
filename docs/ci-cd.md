@@ -12,7 +12,10 @@ workflow files are the source of truth and a hash here only rots.
 
 ## Release history
 
-The latest published release is signed [v0.5.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.1)
+The latest signed release is [v0.5.2](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.2)
+(`bc82381`). It updates Python dependencies and Docker build inputs without changing API v1 schemas.
+
+[v0.5.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.1)
 (`a1dfaf0`). It introduces the shared cancellable DNS resolver. Both native CLI
 jobs enforce [DNS inventory checks](devsecops.md#inventory-and-recurring-analysis).
 The published SBOM vulnerability scan passed for v0.5.1.

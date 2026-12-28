@@ -4,14 +4,14 @@ A small, security-conscious tool that inspects the TLS certificate of a hostname
 
 It is available two ways: an HTTP API (Docker) and a standalone Linux binary called `probe`. Both call the same inspection engine, so certificate inspection logic is shared, but they run in different environments: system trust stores, DNS resolvers, timing, CLI options such as `--port` and `--allow-private`, and API destination policy can lead to different outcomes.
 
-Python 3.12 · Latest published release [v0.5.1](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.1)
+Python 3.12 · Latest published release [v0.5.2](https://github.com/sticksnstonesHURT/cert-probe/releases/tag/v0.5.2)
 
-**The API examples apply to the signed v0.5.1 release.**
-This patch changes DNS resolution for both interfaces while preserving the API v1 response contract.
+**The API examples apply to the signed v0.5.2 release.**
+This maintenance release preserves the API v1 response contract.
 
 | Build | Inspection routes | Availability |
 |---|---|---|
-| Published v0.5.1 | `POST /v1/check` and deprecated `POST /check` | `/health`, `/ready`, request size, rate and concurrency limits |
+| Published v0.5.2 | `POST /v1/check` and deprecated `POST /check` | `/health`, `/ready`, request size, rate and concurrency limits |
 
 Upgrading from v0.3.1 changes some failure bodies even for callers that keep using `/check`.
 See the [client migration guide](docs/api-v1.md#migrating-from-v031) and
@@ -245,7 +245,7 @@ root access or system-wide installation is needed.
 [Verify the signed provenance and SBOM attestations](docs/devsecops.md#consumer-verification)
 before extracting the archive. For installation, upgrade, rollback and removal, see
 [docs/cli.md § Installation](docs/cli.md#installation). The example installs
-`~/.local/opt/cert-probe/0.5.1/probe/` and links `~/.local/bin/probe` to its launcher;
+`~/.local/opt/cert-probe/0.5.2/probe/` and links `~/.local/bin/probe` to its launcher;
 `~/.local/bin` must be on `PATH`. The installation snippets require `bash`, `awk`, `curl`,
 `tar`, `gh`, `jq` and GNU coreutils; details are in the guide.
 
@@ -625,11 +625,11 @@ integration suite, git history — is in [docs/commands.md](docs/commands.md).
 The same file builds natively for `linux/arm64` on the development host and `linux/amd64` on an Intel host, with no `--platform` override. 
 Image builds have been verified on both architectures; see `docs/arm64-verification.md` and `docs/amd64-verification.md` for the detailed records.
 
-- To refresh a base image, inspect the new manifest list, update both `ARG` digests, rebuild on each architecture and re-run verification:
+- To refresh a base image, inspect the new manifest list, update the corresponding `FROM` digest, rebuild on each architecture and re-run verification:
 
 	```bash
 	docker buildx imagetools inspect python:3.12-slim
-	docker buildx imagetools inspect ghcr.io/astral-sh/uv:0.13.6
+	docker buildx imagetools inspect ghcr.io/astral-sh/uv:0.14.0
 	```
 <br>
 
