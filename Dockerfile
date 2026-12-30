@@ -11,7 +11,7 @@
 #
 # Literal references let Dependabot refresh the multi-arch digests.
 # Reuse the same Python base without inheriting the builder's tools.
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS python_base
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python_base
 # The pinned slim image predates these Debian security fixes. Remove this
 # targeted upgrade when a refreshed Python base passes the image gate alone.
 RUN sed -i 's|^URIs: http://|URIs: https://|' /etc/apt/sources.list.d/debian.sources \
